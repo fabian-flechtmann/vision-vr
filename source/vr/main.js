@@ -43,7 +43,7 @@ import { ROOM_VIEW, loadRoomView, loadRoomPack, buildRoomView, buildRoomFront, p
 import { PhotoPost } from './photo.js';
 import { KIT_WALL } from './kit.js';
 import { SCENE_JOBS } from './scenejob.js';
-import { OURS, hintVariable, storyHint } from '../shared/maxhints.js';
+import { OURS, hintVariable } from '../shared/maxhints.js';
 import { metrics, track } from './metrics.js';
 import { roomSigns, roomName } from '../shared/roomnames.js';
 // (the statistics' own state -- here, before anything at load can reach it: vr/main.js metrics.state below)
@@ -6398,13 +6398,14 @@ TREPPEN.changed = () => {
 SCHALTER.changed = () => { OURS.schalteroriginal = SCHALTER.way === 'original' ? 1 : 0; };
 SCHALTER.changed();
 
-// (the statistics, docs/metrics.md (the user's, 2026-12-29): the game state sent with every event -- numbers, and the
-// story's step as Stufe.robot and Max's hint for it (fixed text, ours: shared/maxhints.js); never a name or a save --
+// (the statistics, docs/metrics.md (the user's, 2026-12-29): the game state sent with every event -- numbers only (Max's
+// hint once went with Stufe and robot as a `stand`: a spoiler in every request, the two numbers sent anyway -- the
+// user's); never a name or a save --
 // and the events read from the game's changes and the page's state. vr/metrics.js sends only from the hosted page)
 metrics.state = () => {
-  const v = (n) => Number(game.get(n)) || 0, hint = storyHint((n) => game.get(n));
+  const v = (n) => Number(game.get(n)) || 0;
   const xs = XR.state === 'active' ? renderer.xr.getSession?.() : null;
-  return { stand: `${v('stufe')}.${v('robot')}${typeof hint === 'string' ? ` ${hint}` : ''}`, stufe: v('stufe'), robot: v('robot'), dream: v('dream'),
+  return { stufe: v('stufe'), robot: v('robot'), dream: v('dream'),
     days: v('tag'), money: v('money'), muede: v('muede'), kalorie: v('kalorie'), etage: v('etage'),
     headset: XR.state === 'active' ? 'in session' : XR.state === 'ready' ? 'available' : 'none',
     ...(xs ? { input: [...(xs.inputSources ?? [])].some((i) => i.hand) ? 'hands' : 'controllers' } : {}) };

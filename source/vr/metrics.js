@@ -10,7 +10,8 @@
 const URL_ = 'https://metrics.flechtmann.net/m.php';
 const SITE = 2;   // ("vision-vr" in the user's Matomo)
 // (the custom dimensions, scope Action, as set up for site 2)
-const DIM = { session: 1, build: 2, headset: 3, input: 4, stand: 5, stufe: 6, robot: 7, dream: 8, days: 9, playtime: 10,
+// (5, once the Stand -- Stufe.robot and Max's hint -- not sent: a spoiler, the numbers there anyway; the user's)
+const DIM = { session: 1, build: 2, headset: 3, input: 4, stufe: 6, robot: 7, dream: 8, days: 9, playtime: 10,
   money: 11, muede: 12, kalorie: 13, etage: 14, detail1: 15, detail2: 16 };
 const MAX_EVENTS = 3000, MAX_ERRORS = 10;   // (a session's at most: a loop gone wrong sends no flood)
 
@@ -42,29 +43,31 @@ function params(extra) {
   const p = { idsite: SITE, rec: 1, rand: Math.random().toString(36).slice(2), apiv: 1,
     url: `${location.origin}${location.pathname}`, res: `${screen.width}x${screen.height}` };
   const dims = { session, build, headset, input, playtime: Math.round((Date.now() - t0) / 60000), ...s };
-  for (const [k, v] of Object.entries(dims)) if (DIM[k] && v !== undefined && v !== null && v !== '') p[`dimension${DIM[k]}`] = clean(v, k === 'stand' ? 120 : 40);
+  for (const [k, v] of Object.entries(dims)) if (DIM[k] && v !== undefined && v !== null && v !== '') p[`dimension${DIM[k]}`] = clean(v, 40);
   for (const [k, v] of Object.entries(extra)) {
     if (v === undefined || v === null || v === '') continue;
     if (k === 'detail1' || k === 'detail2') p[`dimension${DIM[k]}`] = clean(v, 120);
     else p[k] = k === 'e_v' ? Number(v) || 0 : clean(v, 200);
   }
-  return new URLSearchParams(p).toString();
+  return new URLSearchParams(p);
 }
 
-function send(extra, beacon = false) {
+// (each a POST, its parameters in the body -- not in the address, where they were long and plain to read (the user's,
+// 2026-12-29): form-encoded, which Matomo takes as its GET's and which needs no preflight; no cookies, no referrer;
+// `keepalive` so the page's last one, at pagehide, still goes out -- sendBeacon would have sent the page as referrer)
+function send(extra) {
   if (!on || !session || sent >= MAX_EVENTS) return;
   try {
     sent++;
-    const q = params(extra);
-    if (beacon && navigator.sendBeacon) { navigator.sendBeacon(`${URL_}?${q}`); return; }
-    const img = new Image(); img.referrerPolicy = 'no-referrer'; img.src = `${URL_}?${q}`;
+    fetch(URL_, { method: 'POST', body: params(extra), mode: 'no-cors', credentials: 'omit', referrerPolicy: 'no-referrer', keepalive: true })
+      .catch(() => {});
   } catch { /* (statistics never break the game) */ }
 }
 
 /** An event: `category` one of docs/metrics.md's events, `action` what happened, `name` and `value` its own, `detail1`,
  *  `detail2` its extras (fixed words and numbers only -- the caller's whitelist). */
-export function track(category, action, { name, value, detail1, detail2, beacon } = {}) {
-  send({ e_c: category, e_a: action, e_n: name, e_v: value, detail1, detail2 }, beacon);
+export function track(category, action, { name, value, detail1, detail2 } = {}) {
+  send({ e_c: category, e_a: action, e_n: name, e_v: value, detail1, detail2 });
 }
 
 export const metrics = {
@@ -84,7 +87,7 @@ export const metrics = {
       addEventListener('unhandledrejection', (e) => error(e.reason?.message ?? e.reason, '', 0));
       addEventListener('keydown', () => { if (headset !== 'in session') input = 'mouse+keys'; }, { passive: true });
       addEventListener('pointerdown', () => { if (headset !== 'in session') input = 'mouse+keys'; }, { passive: true });
-      addEventListener('pagehide', () => track('page', 'end', { value: Math.round((Date.now() - t0) / 60000), beacon: true }));
+      addEventListener('pagehide', () => track('page', 'end', { value: Math.round((Date.now() - t0) / 60000) }));
       let frames = 0; const f0 = performance.now();
       const count = () => { frames++; if (performance.now() - f0 < 3000) requestAnimationFrame(count); else track('page', 'loaded', { value: Math.round(performance.now() / 100) / 10, detail1: `fps ${Math.round(frames / 3)}` }); };
       requestAnimationFrame(count);

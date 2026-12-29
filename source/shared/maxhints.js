@@ -22,7 +22,7 @@ export function maxHint(get) {
 }
 
 /** The Stufe's own hint (maxHint's table), or undefined: where the story goes on now. */
-export function storyHint(get) {   // (exported: the statistics' Stand, vr/main.js)
+export function storyHint(get) {
   const v = (n) => Number(get(n)) || 0;
   const stufe = v('stufe'), robot = v('robot'), puzzle = v('puzzle');
   const by = {
