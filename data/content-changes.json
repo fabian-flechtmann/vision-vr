@@ -1,0 +1,25 @@
+{
+ "changes": {
+  "stone/glatze #27": {
+   "replacement": "Schnipp schnapp Haare ab?"
+  },
+  "tom/telefda #2": {
+   "replacement": "Howdy, @vorname$ , was liegt an?"
+  },
+  "zsazsa/telefweg #0": {
+   "replacement": "Hier Zsa Zsa... Ich bin erst um 0 Uhr wieder zuhause... Besuchen Sie mich in dem Möbeldesignstudio, Ebene 33, bis 15 Uhr... Ciao!"
+  },
+  "rita/kurirjob #9": {
+   "replacement": "Gibt übrigens wieder 250 Rocks, der Job. Dafür musst Du aber in @ritaziel$ Stunden wieder hier sein."
+  },
+  "rita/kurirjob #6": {
+   "replacement": "Wenn Du es innerhalb von 30 Minuten schaffst, zurück zu sein, gibt es 10000 Rocks, wenn nicht nur 100..."
+  },
+  "rita/kurirjob #23": {
+   "replacement": "Du warst richtig schnell! @ritazeit$ statt @ritasoll$, dafür gibt es 250 Rockers."
+  },
+  "rita/kurirjob #13": {
+   "replacement": "Also, das war super! 250 Rocks für eine Zeit von @ritazeit$. War jetzt kein schlechter Job, oder?"
+  }
+ }
+}

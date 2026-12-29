@@ -1,0 +1,767 @@
+{
+ "_about": [
+  "The VR page's achievements (docs/vr-gamestate.md). Edit titles and descriptions freely; `id` names one in the",
+  "save files, so keep it once it is in use. `group`: job, story or extra (the list's sections). `when`, what awards it:",
+  "  talk: a conversation opened ('person/name'), with `label` its entry label (e.g. '3', the job's best verdict, `...ext:3`; '' none:",
+  "    `brikext` after a shift, not `brikext:0`, Esc)",
+  "    or `node` a line reached. `each` + `values`: every round of a job -- the variable's value as the talk opens names",
+  "    the round (a job's counter `berufN`, counted on after its verdict; Rita's `kurier`); all of them, each at its best.",
+  "    Each game records every round played with its result (the verdict's label), saved with it: a reload brings back",
+  "    that save's record, and a round played again overwrites its entry. When one game's record holds all the rounds at",
+  "    their best, the achievement is earned -- for good, kept across games like the others.",
+  "  room: a room script entered ('spiel11'); with `label`, a label in it reached (`:StartVision`).",
+  "  state: a condition on the game's variables, in the scripts' syntax ('stufe=5 and robot=4'); alone it is checked",
+  "    whenever the state changes, beside talk/room when that happens.",
+  "    With `talk`, checked as it opens (Rita's pay: `tom4` 250 at `kurier` 4, 7, 10, 13, before the script counts it on);",
+  "    conditions read left to right, as the scripts' (`a or b and c` is `(a or b) and c`).",
+  "  event: what the page itself sees -- game-end, script-stop (with room), all-small-talk (every talk of both pools",
+  "    heard at least once in the game: the corridors' gang$ and the rooms' random$, their marks past '0' -- said by the",
+  "    pick, vr/dialogue.js).",
+  "  missed (beside `when`): in the game loaded, it can no longer happen -- shown as missed in the list. A job's",
+  "    rounds can't be played again in a game, so any round in its record below its best misses it (the door not: the round not started, its talk `<who>/spaeter`), and so does",
+  "    its counter past a round not recorded at its best (vr/achievements.js); and `missed`, in `when`'s vocabulary, for",
+  "    a window that closes: a Stufe gone by, the first day over, the tower entered (Max's quiz), the museum tour done, a",
+  "    job's last Stufe (docs/vr-gamestate.md, \"When each can be missed\"). Earned already (in any game): never missed.",
+  "  secret: its description \"???\" in the list till earned. repeatable: a job whose rounds are all alike and",
+  "    unlimited (Dextra's sorting): one best round earns it, none misses it.",
+  "  `^` in a condition: or between groups, at the lowest precedence (`a and b^c and d`; Filo Fax's missed: a round",
+  "    played below its best, kept by the job as it goes -- MANWAND, MANBODEN -- shared/jobs.js).",
+  "  all: true -- every other one earned (missed with any other).",
+  "  any: a list of these, one enough."
+ ],
+ "achievements": [
+  {
+   "id": "job-algomat",
+   "group": "job",
+   "title": "Harte Arbeit",
+   "description": "Eine Schicht in der Algenpresse gearbeitet.",
+   "when": {
+    "talk": "scotty/brikext",
+    "label": ""
+   },
+   "repeatable": true
+  },
+  {
+   "id": "job-algen",
+   "group": "job",
+   "title": "Makrelenkönig",
+   "description": "In der Algenfischerei viele Makrelen und kaum kleine Fische gefangen.",
+   "when": {
+    "talk": "scotty/fischext",
+    "label": "3",
+    "each": "beruf4",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "missed": {
+    "state": "beruf4>107"
+   }
+  },
+  {
+   "id": "job-boot",
+   "group": "job",
+   "title": "Roter Oktober",
+   "description": "Scottys U-Boot-Job mit Bestnote: kaum ein Rohr gerammt, schnell im Ziel.",
+   "when": {
+    "talk": "scotty/ubootext",
+    "label": "3",
+    "each": "beruf1",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "missed": {
+    "state": "beruf1>107"
+   }
+  },
+  {
+   "id": "job-fischer",
+   "group": "job",
+   "title": "Angler",
+   "description": "Bei Dora acht vom gewünschten Fisch und kaum andere gefangen.",
+   "when": {
+    "talk": "dora/zuchtext",
+    "label": "3",
+    "each": "beruf19",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "missed": {
+    "state": "beruf19>107"
+   }
+  },
+  {
+   "id": "job-widerstand",
+   "group": "job",
+   "title": "Lagerist",
+   "description": "Bei Nin-Ten Zeng kein einziges falsches Bauteil genommen.",
+   "when": {
+    "talk": "zeng/lagerext",
+    "label": "3",
+    "each": "beruf9",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "missed": {
+    "state": "beruf9>107"
+   }
+  },
+  {
+   "id": "museum",
+   "group": "job",
+   "title": "Museumsführer",
+   "description": "Bei Zsazsas Rundgang an allen sechs Maschinen die richtige Drehrichtung erkannt.",
+   "when": {
+    "talk": "zsazsa/museuint",
+    "node": 27
+   },
+   "missed": {
+    "state": "beruf17=1"
+   }
+  },
+  {
+   "id": "job-putz",
+   "group": "job",
+   "title": "Alles an seinem Platz",
+   "description": "Bei Alma Atta fast alles wieder dort hingestellt, wo es stand.",
+   "when": {
+    "talk": "putze/putzext",
+    "label": "3"
+   },
+   "missed": {
+    "any": [
+     {
+      "state": "beruf28>0"
+     },
+     {
+      "state": "almaputz=2 and almaata=4"
+     }
+    ]
+   }
+  },
+  {
+   "id": "job-gaertner",
+   "group": "job",
+   "title": "Grüner Daumen",
+   "description": "Rastas Beet schnell und fehlerfrei gejätet.",
+   "when": {
+    "talk": "rasta/gartnext",
+    "label": "3",
+    "each": "beruf11",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ]
+   }
+  },
+  {
+   "id": "job-lolli",
+   "group": "job",
+   "title": "Lollibäcker",
+   "description": "Dextras Lollies perfekt gekocht: viele gute, fast keine verbrannten.",
+   "when": {
+    "talk": "dextra/backext",
+    "label": "3",
+    "each": "beruf5",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ]
+   }
+  },
+  {
+   "id": "job-platine",
+   "group": "job",
+   "title": "Lötkolbenvirtuose",
+   "description": "Zengs Platine fehlerfrei und schnell gelötet.",
+   "when": {
+    "talk": "zeng/loetext",
+    "label": "3",
+    "each": "beruf3",
+    "values": [
+     0,
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "id": "job-lolli1",
+   "group": "job",
+   "title": "Am Fließband",
+   "description": "Dextras Sortierschicht: 400 gute Lollies, kaum Ausschuss.",
+   "when": {
+    "talk": "dextra/sortext",
+    "label": "3"
+   },
+   "repeatable": true
+  },
+  {
+   "id": "job-barmixer",
+   "group": "job",
+   "title": "Barkeeper",
+   "description": "Bei Jaques alle Drinks richtig gemixt.",
+   "when": {
+    "talk": "jaques/mixerext",
+    "label": "3",
+    "each": "beruf36",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "missed": {
+    "state": "beruf36>107"
+   }
+  },
+  {
+   "id": "job-chemie",
+   "group": "job",
+   "title": "Biologe",
+   "description": "Für Mr. Med schnell die richtige Kiste gefunden.",
+   "when": {
+    "talk": "mrmed/chemiext",
+    "label": "3",
+    "each": "beruf12",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "missed": {
+    "state": "beruf12>107"
+   }
+  },
+  {
+   "id": "job-teppich",
+   "group": "job",
+   "title": "Fliesenleger",
+   "description": "Celals Teppichmuster richtig und schnell gelegt.",
+   "when": {
+    "talk": "celal/archiext",
+    "label": "3",
+    "each": "beruf6",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "missed": {
+    "state": "beruf6>107"
+   }
+  },
+  {
+   "id": "job-robot",
+   "group": "job",
+   "title": "Heißer Draht",
+   "description": "Elos Roboter ohne einen einzigen Fehler verdrahtet.",
+   "when": {
+    "talk": "elo/robotext",
+    "label": "3",
+    "each": "beruf2",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ]
+   }
+  },
+  {
+   "id": "job-arzt",
+   "group": "job",
+   "title": "Terminplaner",
+   "description": "Mr. Meds Terminkalender ohne Fehler gefüllt.",
+   "when": {
+    "talk": "mrmed/arztext",
+    "label": "3",
+    "each": "beruf20",
+    "values": [
+     0,
+     1,
+     2,
+     3
+    ]
+   }
+  },
+  {
+   "id": "job-klatsch",
+   "group": "job",
+   "title": "Klatschreporter",
+   "description": "Beide Rätsel für Erikas Klatschspalte gelöst.",
+   "when": {
+    "talk": "erika/klatmit",
+    "state": "bback_2=1",
+    "each": "beruf21",
+    "values": [
+     0,
+     1
+    ]
+   },
+   "missed": {
+    "state": "beruf21>1"
+   }
+  },
+  {
+   "id": "job-moebel",
+   "group": "job",
+   "title": "Möbelteile",
+   "description": "Zsa Zsas Möbel richtig und schnell zusammengestellt.",
+   "when": {
+    "talk": "zsazsa/mobelext",
+    "label": "3",
+    "each": "beruf32",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "missed": {
+    "state": "beruf32>107"
+   }
+  },
+  {
+   "id": "job-vasen",
+   "group": "job",
+   "title": "Restaurator",
+   "description": "Karls Vase mit der richtigen Scherbe in unter 5 Sekunden geflickt.",
+   "when": {
+    "talk": "karl/restext",
+    "label": "3",
+    "each": "beruf22",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "missed": {
+    "state": "beruf22>107"
+   }
+  },
+  {
+   "id": "job-infoassi-elo",
+   "group": "job",
+   "title": "Korrektor",
+   "description": "Elos Info-Assistenten fehlerfrei korrigiert.",
+   "when": {
+    "talk": "elo/infoext",
+    "label": "3"
+   },
+   "missed": {
+    "state": "beruf7>0 and beruf2>4"
+   }
+  },
+  {
+   "id": "job-schatten",
+   "group": "job",
+   "title": "Schattenspieler",
+   "description": "Toms Schattenspiel: alle 56 Felder richtig.",
+   "when": {
+    "talk": "tom/schatext",
+    "label": "3",
+    "each": "beruf13",
+    "values": [
+     0,
+     1,
+     2,
+     3
+    ]
+   },
+   "secret": true
+  },
+  {
+   "id": "job-werbung",
+   "group": "job",
+   "title": "Brainstormer",
+   "description": "Bei Slowgan in jedem der drei Themen mindestens sechs Treffer im Brainstorming.",
+   "when": {
+    "talk": "slowgan/werbeext",
+    "label": "3",
+    "each": "beruf_3",
+    "values": [
+     0,
+     1,
+     2
+    ]
+   },
+   "secret": true,
+   "missed": {
+    "state": "werbbade=1 and werbski=1 and werbsegel=1"
+   }
+  },
+  {
+   "id": "job-manager",
+   "group": "job",
+   "title": "Manager",
+   "description": "Im Büro von Rockfellow das beste Angebot zum besten Preis ausgehandelt.",
+   "when": {
+    "talk": "robert/managext",
+    "label": "3"
+   },
+   "secret": true,
+   "missed": {
+    "state": "beruf24>1^manrunde>1 and manwand#1^manrunde>2 and manboden#1"
+   }
+  },
+  {
+   "id": "job-kurier",
+   "group": "job",
+   "title": "Eilbote",
+   "description": "Alle Kurierfahrten für Rita rechtzeitig erledigt.",
+   "when": {
+    "talk": "rita/kurirjob",
+    "state": "tom4=250",
+    "skip": "tom4=0",
+    "each": "kurier",
+    "values": [
+     4,
+     7,
+     10,
+     13
+    ]
+   }
+  },
+  {
+   "id": "job-infoassi-erika",
+   "group": "job",
+   "title": "Volontär",
+   "description": "Alle drei Runden bei Erika mit Bestnote.",
+   "when": {
+    "talk": "erika/volonext",
+    "state": "tom4=600"
+   },
+   "missed": {
+    "state": "stufe>5"
+   }
+  },
+  {
+   "id": "job-codes",
+   "group": "job",
+   "title": "Kryptologe",
+   "description": "Käpt'n Sensibles Flaggenrätsel gelöst.",
+   "when": {
+    "any": [
+     {
+      "talk": "sensible/horch1ex",
+      "state": "tom4=250"
+     },
+     {
+      "talk": "sensible/horch2ex",
+      "state": "tom4=250"
+     }
+    ]
+   },
+   "missed": {
+    "state": "stufe=6 and robot>2 or stufe>6"
+   },
+   "secret": true
+  },
+  {
+   "id": "job-hacker",
+   "group": "job",
+   "title": "Hacker",
+   "description": "Bei Elo alle neun Rechner geknackt.",
+   "when": {
+    "talk": "elo/datenext",
+    "label": "3",
+    "each": "beruf27",
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "missed": {
+    "any": [
+     {
+      "state": "stufe>5"
+     },
+     {
+      "state": "stufe=5 and robot=9 and puzzle>1"
+     }
+    ]
+   },
+   "secret": true
+  },
+  {
+   "id": "tower",
+   "group": "story",
+   "title": "Willkommen im Tower",
+   "description": "Eine von Max' Fragen richtig beantwortet.",
+   "when": {
+    "room": "08360900"
+   }
+  },
+  {
+   "id": "id-card",
+   "group": "story",
+   "title": "Mit Karte bitte",
+   "description": "Von Loretta die ID-Card bekommen.",
+   "when": {
+    "talk": "loretta/id-card"
+   }
+  },
+  {
+   "id": "flat-5",
+   "group": "story",
+   "title": "Ankunft",
+   "description": "Die erste Wohnung bezogen.",
+   "when": {
+    "room": "spiel11",
+    "state": "stufe=2"
+   },
+   "missed": {
+    "state": "stufe>2"
+   }
+  },
+  {
+   "id": "flat-9",
+   "group": "story",
+   "title": "Lage, Lage, Lage",
+   "description": "Die zweite Wohnung bezogen.",
+   "when": {
+    "room": "spiel21",
+    "state": "stufe=3"
+   },
+   "missed": {
+    "state": "stufe>3"
+   }
+  },
+  {
+   "id": "flat-13",
+   "group": "story",
+   "title": "Erlebniswelt",
+   "description": "Die dritte Wohnung bezogen.",
+   "when": {
+    "room": "spiel31",
+    "state": "stufe=4"
+   },
+   "missed": {
+    "state": "stufe>4"
+   }
+  },
+  {
+   "id": "flat-19",
+   "group": "story",
+   "title": "Wo ist das?",
+   "description": "Die vierte Wohnung bezogen.",
+   "when": {
+    "room": "spiel41",
+    "state": "stufe=5"
+   },
+   "missed": {
+    "state": "stufe>5"
+   }
+  },
+  {
+   "id": "flat-29",
+   "group": "story",
+   "title": "Mit Aussicht",
+   "description": "Die fünfte Wohnung bezogen.",
+   "when": {
+    "room": "spiel51",
+    "state": "stufe=6"
+   },
+   "missed": {
+    "state": "stufe>6"
+   }
+  },
+  {
+   "id": "flat-35",
+   "group": "story",
+   "title": "Panorama",
+   "description": "Die sechste Wohnung bezogen.",
+   "when": {
+    "room": "spiel61",
+    "state": "stufe=7"
+   },
+   "missed": {
+    "state": "stufe>7"
+   }
+  },
+  {
+   "id": "flat-40",
+   "group": "story",
+   "title": "Penthouse",
+   "description": "Die siebte Wohnung bezogen.",
+   "when": {
+    "room": "spiel71",
+    "state": "stufe=8"
+   },
+   "missed": {
+    "state": "stufe>8"
+   }
+  },
+  {
+   "id": "lift-exits",
+   "group": "story",
+   "title": "Freie Fahrt",
+   "description": "Alle 31 Ausstiege des Aufzugs freigeschaltet.",
+   "when": {
+    "state": "aussteig$='-+++++++++++-++-+-+--+-----+++++++++++++++-'"
+   }
+  },
+  {
+   "id": "obertonvision",
+   "group": "story",
+   "title": "Vision",
+   "description": "Eine musikalische Vision erlebt.",
+   "when": {
+    "state": "vision>0"
+   },
+   "secret": true
+  },
+  {
+   "id": "the-end",
+   "group": "story",
+   "title": "Erstmal Ruhe",
+   "description": "Die Story durchgespielt.",
+   "when": {
+    "event": "game-end"
+   }
+  },
+  {
+   "id": "hospital",
+   "group": "extra",
+   "title": "Notaufnahme",
+   "description": "Vor Hunger oder Müdigkeit im Krankenhaus gelandet.",
+   "when": {
+    "talk": "mrmed/arzt"
+   },
+   "secret": true
+  },
+  {
+   "id": "detective",
+   "group": "extra",
+   "title": "Philip Marlowe",
+   "description": "Bei Colts Phantombild mindestens fünf Details richtig.",
+   "when": {
+    "state": "stufe=5 and robot=4"
+   },
+   "missed": {
+    "state": "stufe=5 and robot>4 or stufe>5"
+   },
+   "secret": true
+  },
+  {
+   "id": "small-talk",
+   "group": "extra",
+   "title": "Plaudertasche",
+   "description": "Jeden Smalltalk mindestens einmal gehört.",
+   "when": {
+    "event": "all-small-talk"
+   }
+  },
+  {
+   "id": "calories",
+   "group": "extra",
+   "title": "Ziemlich satt",
+   "description": "2000 Kalorien erreicht.",
+   "when": {
+    "state": "kalorie>1999"
+   },
+   "secret": true
+  },
+  {
+   "id": "rich",
+   "group": "extra",
+   "title": "Dagobert Duck",
+   "description": "Entspannte 5000 Rocks auf dem Konto.",
+   "when": {
+    "state": "money>4999"
+   }
+  },
+  {
+   "id": "all",
+   "group": "extra",
+   "title": "Alle Erfolge geschafft",
+   "description": "Alle anderen Erfolge freigeschaltet.",
+   "when": {
+    "all": true
+   }
+  }
+ ]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "dejavu",
+  "private": true,
+  "description": "Development tools only: the pages run as they are; esbuild bundles /vr's modules (tools/bundle.mjs).",
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

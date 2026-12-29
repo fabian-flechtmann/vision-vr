@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vision VR</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #ddd; font: 14px system-ui, sans-serif; overflow: hidden; }
+  #hud { position: absolute; left: 10px; top: 10px; background: rgba(0,0,0,.55); padding: 6px 10px; border-radius: 4px;
+         pointer-events: none; white-space: pre; line-height: 1.4; }
+  #hud[hidden] { display: none; }
+  canvas { display: block; }
+  /* (the start's letters before the game's font is there: vr/start.js -- VT323, SIL Open Font License, vr/fonts) */
+  @font-face { font-family: VT323; src: url(fonts/VT323-Regular.ttf) format('truetype'); }
+  /* (the first load: its stages and a bar, over the hidden canvas till the first frame -- vr/main.js `loading`) */
+  #loading { position: absolute; inset: 0; background: #05060a; display: flex; flex-direction: column; align-items: center; justify-content: center;
+             gap: 10px; transition: opacity .3s; z-index: 5; }
+  #loading.gone { opacity: 0; pointer-events: none; }
+  #loading-title { font-size: 18px; letter-spacing: .12em; color: #eee; }
+  #loading-bar { width: min(420px, 70vw); height: 4px; background: #222; border-radius: 2px; overflow: hidden; }
+  #loading-fill { width: 0; height: 100%; background: #f0b030; transition: width .15s linear; }
+  #loading-stage { color: #999; font-size: 13px; min-height: 1.4em; }
+  #loading-bar { position: relative; }
+  /* (the game state, G: vr/gamestate.js bindPanel) */
+  #state-panel { position: absolute; right: 8px; top: 8px; bottom: 64px; width: 300px; overflow: auto; z-index: 15; background: rgba(8,10,16,.88);
+    color: #ddd; font: 12px/1.4 ui-monospace, monospace; padding: 8px 10px; border-radius: 4px; }
+  #state-panel[hidden] { display: none; }
+  #state-panel .gs-head { display: flex; justify-content: space-between; margin-bottom: 6px; }
+  #state-panel .gs-note { color: #888; }
+  #state-panel .gs-tools { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+  #state-panel .gs-filter { flex: 1; }
+  #state-panel input, #state-panel button { font: inherit; background: #1a1d26; color: #eee; border: 1px solid #333; border-radius: 3px; padding: 1px 4px; }
+  #state-panel .gs-table { width: 100%; border-collapse: collapse; }
+  #state-panel .gs-slots { width: 100%; border-collapse: collapse; margin-bottom: 6px; }
+  #state-panel .gs-slots td:first-child { color: #ccc; padding-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; }
+  #state-panel .gs-slots td:last-child { white-space: nowrap; text-align: right; }
+  #state-panel .gs-table td:first-child { color: #aaa; padding-right: 6px; white-space: nowrap; }
+  #state-panel .gs-table input { width: 100%; box-sizing: border-box; }
+  #state-panel .gs-lit td { background: rgba(240,176,48,.25); }
+  #state-panel .gs-table td.gs-group { color: #f0b030; text-transform: uppercase; letter-spacing: .08em; padding-top: 8px; }
+  #state-panel .gs-table td.gs-part { color: #8a8; padding-left: 4px; }
+  #state-panel .gs-changed { margin-bottom: 6px; color: #f0b030; }
+  #state-panel .gs-changed b { color: #eee; font-weight: normal; }
+  #loading-sheen { position: absolute; inset: 0; width: 30%; background: linear-gradient(90deg, transparent, rgba(255,255,255,.55), transparent);
+                   transform: translateX(-100%); opacity: 0; }
+  #loading.busy #loading-sheen { opacity: 1; animation: sheen 1.1s linear infinite; }
+  @keyframes sheen { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  #loading.failed #loading-fill { background: #c03020; }
+  #loading.failed #loading-stage { color: #e88; white-space: pre-wrap; text-align: center; max-width: 80vw; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+</head>
+<body>
+<div id="loading"><div id="loading-title">ROCKFELLOW TOWER</div><div id="loading-bar"><div id="loading-fill"></div><div id="loading-sheen"></div></div><div id="loading-stage">Programm</div></div>
+<script>
+// (the first load's progress: stage(name, from, to) its share of the bar, part(f) how far into it, done(), fail(msg);
+// a failure anywhere before done -- a module not loading too -- shown on it. Timed: each stage, and mark(name) the
+// steps inside one; at done, `loading.report` -- the steps' ms, and the network's requests by kind (count, bytes,
+// the span they took) -- in the console, and on the page with ?timing)
+window.loading = (() => {
+  performance.setResourceTimingBufferSize?.(20000);   // (the default keeps 250 requests: the rooms' 2,262 pictures cut off)
+  const el = document.getElementById('loading'), fill = document.getElementById('loading-fill'), text = document.getElementById('loading-stage');
+  let from = 0, to = 0.05, name = 'Code', over = false;
+  // (on the page in German, as the game -- the user's: the stage's name and how far, in per cent; the names in the
+  // report as the code has them)
+  const SHOWN = { Code: 'Programm', Data: 'Spieldaten', Rooms: 'Räume', Corridors: 'Gänge', Objects: 'Einrichtung', Shaders: 'Grafik' };
+  const say = (w) => { text.textContent = `${SHOWN[name] ?? name} ${Math.floor(100 * w)} %`; };
+  const marks = [];   // (each step's end, ms from the navigation's start: performance.now)
+  const mark = (n) => marks.push({ name: n, t: performance.now() });
+  const kindOf = (url) => { const p = new URL(url).pathname; const ext = (p.match(/\.(\w+)$/) || [, '?'])[1].toLowerCase();
+    return ext === 'json' ? `json ${p.split('/').pop()}` : ext === 'png' || ext === 'jpg' ? 'images' : ext; };
+  const report = () => {
+    // (a row a step: done at `at`, `ms` since the step before -- a stage's row the end of the one before it)
+    const end = performance.now(), steps = marks.map((m, i) => ({ step: m.name, at: Math.round(m.t), ms: Math.round(m.t - (marks[i - 1]?.t ?? 0)) }));
+    const kinds = {};
+    for (const r of performance.getEntriesByType('resource')) {
+      const k = kindOf(r.name), e = kinds[k] ??= { kind: k, files: 0, kB: 0, first: Infinity, last: 0, busy: 0 };
+      e.files++; e.kB += (r.encodedBodySize || r.transferSize || 0) / 1024; e.first = Math.min(e.first, r.startTime); e.last = Math.max(e.last, r.responseEnd); e.busy += r.duration;
+    }
+    const net = Object.values(kinds).sort((a, b) => b.kB - a.kB).map((e) => ({ kind: e.kind, files: e.files, kB: Math.round(e.kB), 'from ms': Math.round(e.first), 'to ms': Math.round(e.last), 'span ms': Math.round(e.last - e.first), 'avg ms': Math.round(e.busy / e.files) }));
+    return { total: Math.round(end), steps, net, files: net.reduce((n, e) => n + e.files, 0), kB: net.reduce((n, e) => n + e.kB, 0) };
+  };
+  const log = [];   // (every move of the bar, for checks: { t ms, stage, at 0..1 of the bar, note })
+  const set = (f) => { const w = Math.min(1, from + (to - from) * f); fill.style.width = `${(100 * w).toFixed(1)}%`; say(w); log.push({ t: Math.round(performance.now()), stage: name, at: +w.toFixed(3) }); api.onSet?.(w, SHOWN[name] ?? name); };
+  const api = {
+    log,
+    // (the bar elsewhere -- the start's panel over the sea, vr/start.js: told every move, the end, a failure; this one hidden)
+    onSet: null, onDone: null, onFail: null,
+    hide() { el.style.display = 'none'; },
+    stage(n, a, b) { if (over) return; mark(name === 'Code' ? 'Code' : `${name}: rest`); name = n; from = a; to = b; set(0); },
+    mark(n) { if (!over) mark(`${name}: ${n}`); },
+    part(f) { if (!over) set(f); },
+    busy(on) { el.classList.toggle('busy', on && !over); },
+    done() {
+      if (over) return; mark(`${name}: rest`); mark('first frame'); over = true; set(1); api.busy(false); el.classList.add('gone'); setTimeout(() => el.remove(), 400); api.onDone?.();
+      const r = api.report = report();
+      console.log(`load: ${r.total} ms, ${r.files} files, ${r.kB} kB`); console.table(r.steps); console.table(r.net);
+      if (new URLSearchParams(location.search).has('timing')) {
+        const box = document.createElement('pre'); box.id = 'load-timing';
+        box.style.cssText = 'position:absolute;right:8px;top:8px;margin:0;padding:8px 10px;background:rgba(0,0,0,.75);color:#ddd;font:11px/1.35 ui-monospace,monospace;z-index:20;max-height:90vh;overflow:auto;pointer-events:auto';
+        const pad = (v, n) => String(v).padStart(n);
+        box.textContent = [`load ${r.total} ms · ${r.files} files · ${r.kB} kB  (click to close)`, '',
+          ...r.steps.map((s) => `${pad(s.at, 6)} ${pad(s.ms, 6)} ms  ${s.step}`), '', 'network        files     kB   from     to   span    avg',
+          ...r.net.map((e) => `${e.kind.padEnd(22).slice(0, 22)} ${pad(e.files, 5)} ${pad(e.kB, 6)} ${pad(e['from ms'], 6)} ${pad(e['to ms'], 6)} ${pad(e['span ms'], 6)} ${pad(e['avg ms'], 6)}`)].join('\n');
+        box.onclick = () => box.remove(); document.body.append(box);
+      }
+    },
+    fail(msg) { if (over) return; over = true; api.busy(false); el.classList.add('failed'); if (!api.onFail) el.style.display = ''; text.textContent = `Laden fehlgeschlagen (${SHOWN[name] ?? name}): ${msg}`; api.onFail?.(msg); },
+  };
+  set(0.3);
+  // (a plain start -- /vr/, no query -- has its bar on the sea's panel, vr/start.js: this one not shown, black till the
+  // sea is there; a test start, or a failure before it, shows it)
+  if (!location.search) el.style.display = 'none';
+  addEventListener('error', (e) => api.fail(e.message || 'eine Datei kam nicht'), true);
+  addEventListener('unhandledrejection', (e) => api.fail(String(e.reason?.message ?? e.reason)));
+  return api;
+})();
+</script>
+<div id="hud" hidden>loading…</div>
+<div id="state-panel" hidden></div>
+<script type="module">
+// (the game's files first -- picked, unpacked, kept -- then vr/main.js: vr/start.js. Bundled where it is built --
+// tools/bundle.mjs, vr/dist: five files, not 140 -- else its modules one by one)
+// (tried at once -- no question first, a request of its own: not there, the modules; an error in it is an error)
+await import('./dist/start.js').catch((e) => {
+  if (/dynamically imported module|Importing a module script failed|error loading dynamically/i.test(String(e?.message))) return import('./start.js');
+  throw e;
+});
+</script>
+</body>
+</html>
