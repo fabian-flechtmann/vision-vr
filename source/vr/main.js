@@ -4176,6 +4176,7 @@ function* pierRing() {
 function roomClick(r) {
   if (!inRoom || inRoom.state !== 'in' || atriumBusy() || introJob || BODY.busy || stepsPlaying) return;   // (a walkway building, the intro: nothing else)
   spend(10);   // (a click in a room, on a zone or not: + 10 s, half a calorie -- the scene loop, 0EC8:01DA, 0223)
+  if (/^spiel\d+$/.test(String(roomRun?.room ?? ''))) bedFrom = Number(game.get('muede')) || 0;   // (in a flat: tiredness before its bed -- sleepMetric)
   // (the Pier's door: Max's intercom on, his greeting, the quiz -- init.par's INIT run there, its pictures on the
   // hall's screen over the door; at its end it takes you on, `load welt 08360900`, the user's)
   // (its door never opens: clicked, the quiz -- once; while it runs, nothing)
@@ -4330,6 +4331,7 @@ function* stepsSequence(steps, s) {
 function clockStep(c) {
   c.done = true;
   for (const [n, v] of Object.entries(c.after)) if (v !== undefined) game.set(n, v);
+  try { sleepMetric(c); } catch { /* (statistics never break the game) */ }
 }
 function* playStepsNow(steps) {
   for (let i = 0; i < steps.length; i++) {
@@ -6415,9 +6417,20 @@ game.onChange((ch) => {
   if (!ch || metricsQuiet) return;   // (a game loaded: all at once, not progress)
   for (const n of STORY_VARS) if (n in ch && ch[n][0] !== ch[n][1]) track('story', n, { value: Number(ch[n][1]) || 0, detail1: `${Number(ch[n][0]) || 0} -> ${Number(ch[n][1]) || 0}` });
   for (const n of SIDE_VARS) if (n in ch && ch[n][0] !== ch[n][1]) track('side', n, { value: Number(ch[n][1]) || 0, detail1: `${Number(ch[n][0]) || 0} -> ${Number(ch[n][1]) || 0}` });
-  // (the bed: tiredness down -- only sleeping lowers it -- before and after)
-  if ('muede' in ch && Number(ch.muede[1]) < Number(ch.muede[0])) track('sleep', 'slept', { value: Number(ch.muede[1]) || 0, detail1: `muede ${Number(ch.muede[0]) || 0} -> ${Number(ch.muede[1]) || 0}` });
 });
+// (a sleep: a flat's bed script moving the clock by 3, 8 or 12 hours (docs/time-and-body.md) -- the hours, and tiredness
+// as you clicked the bed and once the night is gone (high is rested). Before, any drop in tiredness: every game hour
+// one, the bed's own halving mid-script -- a wrong number, events without a bed, the user's, 2026-12-30)
+let bedFrom = null;
+function sleepMetric(c) {
+  if (!/^spiel\d+$/.test(String(roomRun?.room ?? ''))) return;
+  const at = (v) => ((Number(v.tag) || 0) * 24 + (Number(v.st) || 0)) * 60 + (Number(v.minute) || 0);
+  const h = Math.round((at(c.after) - at(c.before)) / 60);
+  if (![3, 8, 12].includes(h)) return;
+  const from = bedFrom ?? (Number(c.before.muede) || 0), to = Number(c.after.muede) || 0;
+  track('sleep', 'slept', { value: h, detail1: `muede ${from} -> ${to}` });
+  bedFrom = null;
+}
 // (once a second: the lift entered and left, achievements earned or missed -- against what was known; every 30 minutes
 // all of them counted)
 function metricsBaseline() {   // (a game begun or loaded: its achievements as they are, not told as new; its changes a moment unheard)
@@ -6728,6 +6741,9 @@ function scriptStopped() { session.run(scriptStoppedSequence); }
 function* scriptStoppedSequence() {
   if (BODY.busy) return;
   ach.event('script-stop', { room: roomRun?.room ?? null });
+  // (the statistics: Max's third wrong answer at the door -- init.par's \`stop\` -- back to the menu, the user's,
+  // 2026-12-30; another script's \`stop\` by its room)
+  track('start', roomRun?.room === 'init' ? 'kicked out' : 'stopped', { name: roomRun?.room ?? '' });
   BODY.busy = true;
   try { yield veilTo(1, 10); } finally { BODY.busy = false; }
   startNewGame({ menu: true });

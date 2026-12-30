@@ -20,13 +20,21 @@ wird hochgeladen. Beim nächsten Mal geht es direkt los.
 Einige Fehler des Originals sind behoben, und manches ist bewusst geändert:
 
 - In den Optionen lassen sich einige frustrierende Elemente vereinfachen.
-- Speichern geht auch während eines Jobs oder Gesprächs.
-- Mehrere Jobs bezahlen jetzt richtig. Einige Level, die im Original nicht
-  erreichbar waren, lassen sich nun spielen.
-- Gespräche, die nie zu Ende gingen oder abbrachen, gehen jetzt weiter.
-- Das Notizbuch wird mit jedem Spielstand gespeichert.
+- Speichern geht jetzt auch während eines Gesprächs oder Jobs. Beim Laden wird
+  das Level des Jobs neu gestartet.
+- Mehrere Jobs bezahlen jetzt richtig.
+- Einige vorher unerreichbare Job-Level lassen sich nun spielen.
+- Gespräche die gar nicht oder zu früh endeten, machen jetzt mehr Sinn.
+- Das Notizbuch wird mit jedem Spielstand gespeichert statt global.
 - Rita erklärt den Kurierjob nun besser, misst die Zeit richtig und hat
   einen zusätzlichen Auftrag.
+- Max hilft weiter, sobald 72 Stunden im Spiel vergangen sind ohne Fortschritt in der Story.
+- Es gibt 45 Erfolge. Einige werden automatisch in der Story freigeschaltet, für
+  andere muss man einen Job gut genug durch alle Level spielen oder bestimmte
+  Bedingungen erfüllen.
+- Man kann Jobs jetzt nach jedem Level ohne Nachteile unterbrechen, um zu schlafen
+  oder zu essen.
+- Eingetippte Passwörter werden auch mit Leerzeichen und in beliebiger Groß-/Kleinschreibung erkannt.
 
 ## Statistiken
 
