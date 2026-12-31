@@ -20,7 +20,8 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { corridorGraph, floorCells, liftCells, ringCounts, unfold, visibleCells, ringBend, CELL, outward as outwardOf, along as alongOf } from './corridor.js';
 import { CelTextures } from './objects.js';
-import { makeFixture, warmFixtures, fixtureSets, fixtureTemplates, makeCardInsert, SNACK_CARD, makeOcean, makeOutlook, makeCalmWater, windowBearing, skyNow, makeLaserBeams, SUN, makeTerminalPlan, makeTerminalPanel, wantsNiche, SNACK_BAKE, loadSnackBake, statuesReady, shiftSea } from './fixtures.js';
+import { batchCells, cullCells, showCells, disposeCells } from './cellbatch.js';
+import { updateSludgeFields, makeFixture, warmFixtures, fixtureSets, fixtureTemplates, makeCardInsert, SNACK_CARD, makeOcean, makeOutlook, makeCalmWater, windowBearing, skyNow, makeLaserBeams, SUN, makeTerminalPlan, makeTerminalPanel, wantsNiche, SNACK_BAKE, loadSnackBake, statuesReady, shiftSea } from './fixtures.js';
 import { demoFloor, DEMO, DEMO_DOORS, sceneFloor, SCENE, SCENE_START, SCENE_BEND, SCENE_DOORS } from './demo.js';
 import { Walkers } from './walkers.js';
 import { forgetAll } from '../unpack/store.js';
@@ -51,7 +52,7 @@ import { roomSigns, roomName } from '../shared/roomnames.js';
 let metricsQuiet = false, liftWas = false, achKnown = { earned: new Set(), missed: new Set() }, achSummaryAt = Date.now(), optionsTimer = 0;
 import { hourTint } from './hourtint.js';
 import { WOLK_SKY, wolkMask, wolkOffset, wolkFill } from '../shared/wolk.js';
-import { BakedKit, buildBaked, insideSign, sectorOf, loadBakedInfo, setLiftScenes, BAKED, BELL, bellBlink, FOG_TIME, setFloorAxis, STAIR_FACE, TERMINAL_SCREEN, SECTION, moveLiftButton, resetLiftButtons, tickLiftButtons, paintLiftPanel, LIFT_BUTTONS, cabinDisplay, paintTracks } from './baked.js';
+import { BakedKit, updateKitTable, buildBaked, insideSign, sectorOf, loadBakedInfo, setLiftScenes, BAKED, BELL, bellBlink, FOG_TIME, setFloorAxis, STAIR_FACE, TERMINAL_SCREEN, SECTION, moveLiftButton, resetLiftButtons, tickLiftButtons, paintLiftPanel, LIFT_BUTTONS, cabinDisplay, paintTracks } from './baked.js';
 import { LiftScreen, liftCommand, holdsIn } from './liftscreen.js';
 import { dirEntries } from '../shared/liftlists.js';
 import { terminalMap, terminalPlanMap, terminalPlanOf, preloadImages } from './terminalmap.js';
@@ -1917,6 +1918,7 @@ function rebuild(root, pose, all = false) {   // (all: every cell placed built, 
   const t0 = performance.now();
   terminalPicks = [];                    // (the terminals' targets: built again with the cells)
   objectPicks = [];                      // (the objects with words: so too)
+  disposeCells(cellBatch); cellBatch = null;
   if (world) {
     scene.remove(world);
     // (geometry goes -- not a template's, `shared` (vr/fixtures.js copyOf); the textures and materials are cached for the
@@ -1935,7 +1937,7 @@ function rebuild(root, pose, all = false) {   // (all: every cell placed built, 
   // (the variants still to load: nearest you now first)
   const t2 = performance.now();
   const built = buildBaked(baked, graph, placed, pickFloorMat, furnish, { ...KIT_WALL, sectors: BAKED.sectors > 0, sector: ETAGE === SCENE || ETAGE === DEMO ? 3 : undefined }, (y) => ringBend(counts, y, size, 0, turnAt).d)
-  for (const m of built.meshes) world.add(m);
+  for (const m of built.meshes) { world.add(m); singlePassFlat(m); }
   floors = built.floors;
   stairs = built.stairs || [];
   stairRooms = built.stairRooms || [];
@@ -1968,10 +1970,25 @@ function rebuild(root, pose, all = false) {   // (all: every cell placed built, 
   world.updateMatrixWorld(true);
   // (the plantations' beds, baked into their cells: their meshes, for the ray -- wallObjectAt)
   bedPicks = []; world.traverse((o) => { if (o.isMesh && /^Corridor_(plant|bed)/.test(o.material?.name ?? '')) bedPicks.push(o); });
+  // (the cells' static parts drawn as one a geometry and material, the cells beyond the fog not drawn: vr/cellbatch.js)
+  cellBatch = batchCells(world);
   // (what the last rebuild took, ms: vr.timing)
   timing = { unfold: t1 - t0, visible: t2 - t1, build: performance.now() - t2, cells: placed.size, at: performance.now() };
 }
 let timing = null;
+let cellBatch = null;                    // (the world's cells batched and culled: vr/cellbatch.js)
+/** Before the frame is drawn: the cells some eye sees and the fog does not hide -- up to its end and DRAW_BEYOND m more,
+ *  by its own depth (the user's, 2026-12-31: none drawn past the fog). All of them at the desk (the CRT's view), in the
+ *  warm-up, in a room. */
+const DRAW_BEYOND = 5;
+function holdCells() {
+  if (!cellBatch) return;
+  if (warming || DESK.was || !world?.visible || inRoom) { showCells(cellBatch); return; }
+  let cams;
+  if (renderer.xr.isPresenting) { renderer.xr.updateCamera(camera); cams = renderer.xr.getCamera().cameras; }
+  else { camera.updateWorldMatrix(true, false); cams = [camera]; }
+  cullCells(cellBatch, cams, kitFog.far + DRAW_BEYOND);
+}
 
 const poseOf = (key) => placed.get(key);
 const headNow = new THREE.Vector3();   // (the frame's own: the stairs' and the walkers' -- read, not kept)
@@ -3051,6 +3068,21 @@ function faceToward(dir) {               // (the head turned about itself to loo
   const d = dir.clone().setY(0).normalize();
   snapTurn(THREE.MathUtils.radToDeg(Math.atan2(f.clone().cross(d).dot(ROOM_UP), f.dot(d))));
 }
+/** Transparent, double-sided and flat: drawn in one pass (three.js draws such in two -- back faces, then front -- and
+ *  flags the material for a new program look-up twice a draw, every frame: the headset's dips, the user's friend's,
+ *  2026-12-31). A flat thing cannot cover itself: one pass the same picture. Its geometry's box thinner than 0.1 mm. */
+const spfBox = new THREE.Box3(), spfSize = new THREE.Vector3();
+function singlePassFlat(root) {
+  root?.traverse((o) => {
+    if (!o.geometry) return;
+    for (const m of [o.material].flat()) {
+      if (!m || !m.transparent || m.side !== THREE.DoubleSide || m.forceSinglePass) continue;
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      spfBox.copy(o.geometry.boundingBox).getSize(spfSize);
+      if (Math.min(spfSize.x, spfSize.y, spfSize.z) < 1e-4) m.forceSinglePass = true;
+    }
+  });
+}
 /** A room's view out of the corridor's fog (once; at the load for those built then -- no shader built again later). */
 function unfogView(view) {
   if (!view || view.userData.unfogged) return;
@@ -4035,7 +4067,12 @@ const DOOR_REFUSES = { '34200300': 'Ich muss erst noch zur Sparkasse' };
 // LBS-Zentrale's counters, `tom3` 1..6 (the counter, the person), hot8 back out, `j begin` the panorama -- the user's)
 const DOOR_BACK = { '34200300': { zone: 8, when: (v) => v('tom3') > 0 } };
 /** Whether the room you are in has a door behind you (all but the submarine hall: docs/vr-rooms.md). */
-const roomHasDoor = () => !job?.ride && !NO_DOOR.includes(roomInfo.get(roomScript)?.back?.kind);   // (the U-boat's ride: none -- enterJob)
+const roomHasDoor = () => !job?.ride && !NO_DOOR.includes(roomInfo.get(roomScript)?.back?.kind);
+/** A room's zone as the pointer may use it: a turn-round (U) only where it is the way out -- a panorama with no door
+ *  behind you (the submarine hall's submarine: `back.kind` 'submarine'); where the door is there (the LBS-Zentrale's
+ *  three along its foot, every plain room's), none: the door the way out -- before, the LBS-Zentrale's still showed the
+ *  turn-round and took you out, the user's friend's, 2026-12-31. */
+const liveZone = (z) => (z && z.letter === 'U' && !subWay(z.zone) && !((inRoom?.view?.userData.pano || roomInfo.get(roomScript)?.back?.kind === 'submarine') && !roomHasDoor()) ? null : z);   // (the U-boat's ride: none -- enterJob)
 /** Where the door behind you leads, in a room behind a room: the room script turning round goes to (shown in VR), or
  *  null -- the corridor (the Erlebniswelt's shops, the submarine: the corridor for now). */
 function roomBack() {
@@ -4266,14 +4303,13 @@ function roomClick(r) {
   if (z && inRoom.view?.userData.atrium) { atriumClick(z); return; }
   if (z?.px !== undefined) inRoom.clickX = zoneMid(z);   // (a panorama's: the object clicked -- what it shows then shown over its middle, not where the pointer was: the user's, 2026-12-21)
   roomSay(null);
-  // (a panorama's U zones are its ways out in the picture -- the LBS-Zentrale's three: clicked as the rest; the submarine
-  // hall's its submarine, a portal back into the tower -- named at the first click, "Hier geht's zurück ins Uboot", at
-  // the second its handler's `load welt 05010502`, the ride (`exec berufe 1`) skipped: the user's)
-  const sub = roomInfo.get(roomScript)?.back?.kind === 'submarine';
+  // (a doorless panorama's U zones are its ways out in the picture (liveZone) -- the submarine hall's its submarine, a
+  // portal back into the tower -- named at the first click, "Hier geht's zurück ins Uboot", at the second its handler's
+  // `load welt 05010502`, the ride (`exec berufe 1`) skipped: the user's. The LBS-Zentrale's three no more: its door)
   // (the loft's guests: its first click their line alone, "Sie warten nur auf Dich" -- the script's own `pr`, at once
   // under the closing conversations in the original; the next click those -- changed from the original, the user's)
   if (z && loftWay(z.zone) && !(roomRun.clicks?.zone === z.zone && roomRun.clicks.n >= 1)) { roomRun.clicks = { zone: z.zone, n: 1 }; roomSay('Sie warten nur auf Dich'); return; }
-  if (z && (z.letter !== 'U' || inRoom.view?.userData.pano || sub)) roomOutcome(roomRun.click(z.zone, z.x, z.y));
+  if (liveZone(z)) roomOutcome(roomRun.click(z.zone, z.x, z.y));
 }
 /** What a room's script did: its text shown; a conversation it started opened in front of you, the script held till
  *  it is over (talkClick: resume) -- one it cannot find passed over. */
@@ -5116,7 +5152,7 @@ function updateCursor() {
     renderer.domElement.style.cursor = gameCursors[POINTER_OF[z?.letter]] ?? gameCursors.NORMAL; return; }
   const onWalker = walkers && !inRoom && !talk.mesh.visible && walkers.hit(ray, nextTo);
   cursorOnWalker = Boolean(onWalker);
-  const inZone0 = inRoom && !stepsPlaying && !onAtriumDeck(ray) && roomZone(ray), inZone = inZone0 && inRoom.view?.userData.atrium ? { ...inZone0, letter: roomRun.po?.zone === inZone0.zone ? 'V' : 'F' } : inZone0 && subWay(inZone0.zone) ? { ...inZone0, letter: roomRun.clicks?.zone === inZone0.zone && roomRun.clicks.n >= 1 ? 'V' : 'F' } : inZone0, door = !inRoom && doorAt(ray, hover), inDoor = inRoom && !stepsPlaying && (roomDoorAt(ray) || liftDoorAt(ray) || onAtriumDeck(ray));   // (the arrow over the landing's deck only, as the corridor's floor)
+  const inZone0 = inRoom && !stepsPlaying && !onAtriumDeck(ray) && liveZone(roomZone(ray)), inZone = inZone0 && inRoom.view?.userData.atrium ? { ...inZone0, letter: roomRun.po?.zone === inZone0.zone ? 'V' : 'F' } : inZone0 && subWay(inZone0.zone) ? { ...inZone0, letter: roomRun.clicks?.zone === inZone0.zone && roomRun.clicks.n >= 1 ? 'V' : 'F' } : inZone0, door = !inRoom && doorAt(ray, hover), inDoor = inRoom && !stepsPlaying && (roomDoorAt(ray) || liftDoorAt(ray) || onAtriumDeck(ray));   // (the arrow over the landing's deck only, as the corridor's floor)
   const obj = !inRoom && !onWalker && !door && !doorBusy() && wallObjectAt(ray);   // (a corridor object with words: the question mark)
   const sm = !inRoom && !onWalker && !door && !obj && snackOnRay(), part = sm && snackPartText(sm);   // (its screen, its dispenser)
   ray.setFromCamera(hover, camera);
@@ -5263,6 +5299,7 @@ const controllerStair = (ctl) => { aimController(ctl); return stairOnRay(); };  
 // laser its full length)
 const LASER = { len: 8, size: 0.06 };   // (size: the picture's height a metre away, m)
 const laserRay = new THREE.Raycaster(); laserRay.params.Line.threshold = 0.001; laserRay.params.Points.threshold = 0.001;
+laserRay.far = LASER.len;   // (only as far as the laser: a mesh further off skipped on its bounding sphere -- every visible one tested to its triangles, the whole corridor down the ray, was the frame's biggest cost of ours)
 const laserMark = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, fog: false, toneMapped: false }));
 laserMark.renderOrder = 1e9 + 4; laserMark.layers.set(HUD_LAYER); laserMark.visible = false; laserMark.frustumCulled = false; scene.add(laserMark);
 const laserTex = new Map();
@@ -5276,7 +5313,7 @@ function laserKind() {
   if (inLift) { const z = liftZone(ray); return POINTER_OF[z?.letter] ?? 'NORMAL'; }
   if (walkers && !inRoom && walkers.hit(ray, nextTo)) return 'LABER';
   if (inRoom) {
-    const z0 = !stepsPlaying && !onAtriumDeck(ray) && roomZone(ray);
+    const z0 = !stepsPlaying && !onAtriumDeck(ray) && liveZone(roomZone(ray));
     const z = z0 && inRoom.view?.userData.atrium ? { ...z0, letter: roomRun.po?.zone === z0.zone ? 'V' : 'F' }
       : z0 && subWay(z0.zone) ? { ...z0, letter: roomRun.clicks?.zone === z0.zone && roomRun.clicks.n >= 1 ? 'V' : 'F' } : z0;
     if (z?.letter === 'S') return 'LABER';
@@ -5308,14 +5345,62 @@ function laserTargets() {
   });
 }
 /** Where the ray (`ray`, aimed) first meets one of them: its distance, or null. */
-function laserHit() { laserRay.ray.copy(ray.ray); return laserRay.intersectObjects(laserList, false)[0]?.distance ?? null; }
+// (nearest first: the meshes by where the ray enters their bounding sphere, each tested to its triangles only while it
+// could still be nearer than the best so far -- the corridor's walls behind the first one met not tested at all)
+const laserCand = [], laserHits = [], laserSphere = new THREE.Sphere(), laserTmp = new THREE.Vector3();
+function laserHit() {
+  if (laserList.stale) { laserTargets(); laserList.stale = false; }
+  laserRay.ray.copy(ray.ray); laserCand.length = 0;
+  const R = laserRay.ray, far = laserRay.far;
+  for (const o of laserList) {
+    if (!o.layers.test(laserRay.layers)) continue;
+    const g = o.geometry; if (!g) continue;
+    // (a batch of cells' copies -- vr/cellbatch.js: its own bounds, round its copies; a mesh its geometry's)
+    if (o.isInstancedMesh || o.isBatchedMesh) { if (!o.boundingSphere) o.computeBoundingSphere(); laserSphere.copy(o.boundingSphere); }
+    else { if (!g.boundingSphere) g.computeBoundingSphere(); laserSphere.copy(g.boundingSphere); }
+    laserSphere.applyMatrix4(o.matrixWorld);
+    const toC = laserTmp.subVectors(laserSphere.center, R.origin), along = toC.dot(R.direction), d2 = toC.lengthSq() - along * along, r2 = laserSphere.radius * laserSphere.radius;
+    if (d2 > r2) continue;
+    const enter = along - Math.sqrt(r2 - d2); if (enter > far || along + Math.sqrt(r2 - d2) < 0) continue;
+    laserCand.push([Math.max(0, enter), o]);
+  }
+  laserCand.sort((x, y) => x[0] - y[0]);
+  let best = Infinity;
+  for (const [enter, o] of laserCand) {
+    if (enter >= best) break;
+    laserHits.length = 0; o.raycast(laserRay, laserHits);
+    for (const h of laserHits) if (h.distance < best) best = h.distance;
+  }
+  return best === Infinity ? null : best;
+}
+/** Where the ray (`ray`, aimed) meets what is drawn over everything -- the menu, a conversation's panel, the keyboard,
+ *  the Notizbuch: its distance, or null. Those first, whatever is nearer behind them (they are drawn over it): the
+ *  laser ending on them, the pointer there -- before, it went through to the wall behind, under the panel, the user's
+ *  friend's, 2026-12-31. */
+const overHits = [];
+function overlayHit() {
+  let best = null;
+  const test = (o) => { if (!o?.visible) return; overHits.length = 0; ray.intersectObject(o, true, overHits); const h = overHits[0]; if (h && (best === null || h.distance < best)) best = h.distance; };
+  if (menuOpen() && !DESK.was) test(menu.mesh);
+  if (talk.mesh.visible) test(talk.mesh);
+  if (vkb?.visible) test(vkb.mesh);
+  if (notebook.open) test(notebook.mesh);
+  return best;
+}
 function holdLaser() {
   if (!renderer.xr.isPresenting) { laserMark.visible = false; return; }
-  laserTargets();
+  laserList.stale = true;   // (the seen meshes listed once a frame, only if a laser is worked out: laserHit)
   let d = null;
   for (const [i, c] of pointers.entries()) {   // (both lasers to what they meet; the pointer on the one that clicks)
     if (!c.userData.line) continue;
-    aimController(c); const di = laserHit();
+    aimController(c);
+    // (the last answer kept while the hand holds still -- 4 mm, 0.4 degrees -- and the other hand's every second frame;
+    // anew every tenth regardless: a door, a walker moved into it)
+    const L = c.userData.laser ??= { o: new THREE.Vector3(), dir: new THREE.Vector3(), d: null, at: -99 };
+    const still = L.o.distanceToSquared(ray.ray.origin) < 1.6e-5 && L.dir.dot(ray.ray.direction) > 0.999976;
+    const due = frameNo - L.at >= 10 || (!still && (i === lastHand || frameNo - L.at >= 2));
+    if (due) { L.d = laserHit(); L.at = frameNo; L.o.copy(ray.ray.origin); L.dir.copy(ray.ray.direction); }
+    const over = overlayHit(), di = over ?? L.d;   // (a panel over everything: there, every frame -- a few planes)
     c.userData.line.scale.z = di ?? LASER.len;
     if (i === lastHand) d = di;
   }
@@ -5340,7 +5425,10 @@ function holdLaser() {
 for (let i = 0; i < 2; i++) {
   const ctl = renderer.xr.getController(i);
   const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
-    new THREE.LineBasicMaterial({ color: 0xf2d16b }));
+    new THREE.LineBasicMaterial({ color: 0xf2d16b, transparent: true, depthTest: false, depthWrite: false }));
+  // (over everything: it ends at the first thing it meets anyway (holdLaser), so nothing is in front of it -- and drawn
+  // after the panels drawn over the world, the menu, a conversation's: under them before, the user's friend's)
+  line.renderOrder = 1e9 + 3;
   line.scale.z = LASER.len; line.layers.set(HUD_LAYER);   // (seen at the desk too: renderDesk)
   ctl.add(line); ctl.userData.line = line;
   ctl.addEventListener('selectstart', () => { lastHand = i; if (BODY.busy) return; if (inRoom?.games && inRoom.state === 'in' && !menuOpen()) { aimController(ctl); ctl.userData.game = Boolean(gameRoom?.down(ray)); } });
@@ -5875,7 +5963,8 @@ if (baked) {
   // scene's lights and fog have it, drawn with the rest hidden -- a frame between lots, the bar a step each. Compiling holds
   // the page, the linking runs on in parallel, where the browser can, waited for before the drawing. Then the frame's
   // own passes, the frame drawn whole: nothing new left in it)
-  const all = [], things = []; scene.traverse((o) => { if (o.isMesh || o.isLine || o.isPoints || o.isSprite) { all.push(o); if (o.visible) things.push(o); } });   // (compiled all: the hidden ones too -- the veil, the panels; drawn the seen)
+  const all = [], things = []; scene.traverse((o) => { if (o.isMesh || o.isLine || o.isPoints || o.isSprite) { all.push(o); if (o.visible) things.push(o); } for (const w of o.userData.warm ?? []) all.push(w); });   // (warm: materials it swaps in, compiled too -- the sludge tanks')
+  singlePassFlat(scene);   // (before their programs are built: the flag is in their key)   // (compiled all: the hidden ones too -- the veil, the panels; drawn the seen)
   const LOTS = 12, lot = (k) => { const a = Math.floor(things.length * k / LOTS), b = Math.floor(things.length * (k + 1) / LOTS); things.forEach((o, i) => { o.visible = i >= a && i < b; }); };
   // (three.js compiles every material of what it is given, seen or not: a lot given as an object of its own -- these
   // things its traverse -- the scene its target, for the lights; then one wait for them all, a thing a material)
@@ -5890,7 +5979,7 @@ if (baked) {
   for (const o of things) o.visible = false;
   kitPost.render(); loading.part(0.45); await frame();
   for (let k = 0; k < LOTS; k++) {
-    lot(k); renderer.render(scene, camera);
+    lot(k); updateSludgeFields(renderer, camera); updateKitTable(); renderer.render(scene, camera);
     loading.part(0.45 + 0.45 * (k + 1) / LOTS); await frame();
   }
   for (const o of things) o.visible = true;
@@ -6108,8 +6197,23 @@ addEventListener('wheel', (e) => { if (menuOpen() && menu.page === 'achievements
 const menuFile = document.createElement('input'); menuFile.type = 'file'; menuFile.hidden = true; document.body.append(menuFile);
 // (a file that is no save: said on a page of the menu, as its others -- the user's: not the browser's alert -- its
 // reason in the console only; OK back to the page it came from)
+/** The game saved as a file (vr/gamestate.js saveFile: a download) -- in a headset too: Chrome's "download multiple
+ *  files?" question, asked once a site, shows on the desktop only -- answered there after "VR beenden" (the user's,
+ *  2026-12-31: the page cannot tell whether it is allowed, so no leaving VR of its own). */
+function saveToFile() {
+  track('save', 'save'); const t = talkSnapshot();
+  // (in a job: no view -- the job room's, not the room it is loaded into)
+  game.saveFile(inRoom && roomRun?.room ? roomRun.room : null, t, { achievements: ach.toSave(), tune: t?.kind === 'job' ? t.tune : tuneNow, ...(t?.kind === 'job' ? {} : { view: viewSnapshot() }), notebook: notesNow() });
+  closeMenu();
+}
 const loadFromFile = () => { const from = menu?.page ?? 'start';
-  game.pickFile(menuFile, (r) => loadSave(r), (err) => { console.warn('not a save:', err); if (menu) menu.errorFrom = from; showMenu('error'); }); };
+  // (in a headset: out of VR first -- the browser's file picker opens on the desktop, never in the headset; tried at
+  // once (the trigger's click may still count as one), the menu left open on the desktop for the mouse if it does not
+  // -- the user's, 2026-12-31: the file saves kept, VR left to load one)
+  const session = renderer.xr.isPresenting ? renderer.xr.getSession() : null;
+  const pick = () => game.pickFile(menuFile, (r) => loadSave(r), (err) => { console.warn('not a save:', err); if (menu) menu.errorFrom = from; showMenu('error'); });
+  if (session) { session.end().then(() => { showMenu(from); menu.mesh.visible = true; pick(); }, pick); return; }
+  pick(); };
 /** A save read (gamestate.js loadFile) loaded: out of where you are first -- a conversation, the lift, a room, whose
  *  script writes its variables back as you leave (a room restored from another save: its `etage` 18 over this one's,
  *  the user's: loading two saves in turn put you on the first's floor) -- then the game state from the save alone
@@ -6248,10 +6352,13 @@ async function wipeBrowserData() {
 }
 function menuPage(page) {
   // (the project's page: the code and its docs -- in a tab of its own, the game on here)
-  const later = [{ label: 'Github', act: () => window.open(GITHUB, '_blank', 'noopener') }, { label: 'Optionen', act: () => showMenu('options', page) }];
+  // (in a headset: "VR beenden" in its place -- the page's EXIT VR button is outside the headset, the controllers cannot
+  // reach it, nor a new tab: the user's friend's, 2026-12-31)
+  const later = [renderer.xr.isPresenting ? { label: 'VR beenden', act: () => { closeMenu(); renderer.xr.getSession()?.end(); } }
+    : { label: 'Github', act: () => window.open(GITHUB, '_blank', 'noopener') }, { label: 'Optionen', act: () => showMenu('options', page) }];
   if (page === 'game') return { step: 22, title: null, items: [
     { label: 'Zurück ins Spiel', act: () => closeMenu() },
-    { label: 'Spiel speichern', act: () => { track('save', 'save'); const t = talkSnapshot(); game.saveFile(inRoom && roomRun?.room ? roomRun.room : null, t, { achievements: ach.toSave(), tune: t?.kind === 'job' ? t.tune : tuneNow, ...(t?.kind === 'job' ? {} : { view: viewSnapshot() }), notebook: notesNow() }); closeMenu(); } },   // (in a job: no view -- the job room's, not the room it is loaded into)
+    { label: 'Spiel speichern', act: saveToFile },
     { label: 'Spiel laden', act: loadFromFile },
     { label: 'Erfolge', act: () => showMenu('achievements', 'game') },
     ...later,
@@ -6890,11 +6997,12 @@ function holdKeyboard() {
   if (!mode) { if (vkb?.visible) vkb.hide(); return; }
   const k = keyboard(), was = k.visible;
   k.show(mode);
-  if (!was) {   // (placed as it appears: half a metre before you the way you look, 55 cm under the eye, its face to you)
+  if (!was) {   // (placed as it appears: 75 cm before you the way you look, 35 cm under the eye, tilted toward you -- higher,
+    // further off and bigger than at first (half a metre, 55 cm under, 62 cm wide: too low, the user's, 2026-12-31))
     const f = camera.getWorldDirection(new THREE.Vector3()); xrPad.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
     if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize();
-    k.mesh.position.copy(camera.position).addScaledVector(f, 0.5); k.mesh.position.y -= 0.55;
-    k.mesh.rotation.set(-0.8, Math.atan2(-f.x, -f.z), 0, 'YXZ');
+    k.mesh.position.copy(camera.position).addScaledVector(f, 0.75); k.mesh.position.y -= 0.35;
+    k.mesh.rotation.set(-0.45, Math.atan2(-f.x, -f.z), 0, 'YXZ');
   }
   if (pointers[lastHand]) { aimController(pointers[lastHand]); k.hover(ray); }
 }
@@ -7345,6 +7453,7 @@ renderer.setAnimationLoop(() => {
   pollPads();                            // (the controllers' and gamepads' buttons as the actions' keys -- pollPads)
   holdDesk();                            // (in a headset while the intro's job is on: the desk -- DESK)
   holdKeyboard();                        // (in a headset where typing is wanted: the keyboard -- vkeyboard.js)
+  updateSludgeFields(renderer, camera);  // (the sludge tanks' slush, drawn for this frame where one was seen -- vr/fixtures.js)
   holdLaser();                           // (the active controller's laser to what it meets, the game's pointer there)
   holdMenu();                            // (the menu: on the camera on the screen, put before you in a headset -- MENU_AT)                           // (a headset's start or recentring: you where you were -- XR_ALIGN)
   stepVeil(performance.now());
@@ -7451,6 +7560,8 @@ renderer.setAnimationLoop(() => {
   clipAtria();
   // (a script's fade: in the headset the veil, blended into its frame; on the desktop the post-processing's own pass,
   // and what stands over the dark (layer OVER) drawn after it -- veilTo)
+  updateKitTable();                      // (the kit's tables, as they are now -- the tracks just painted -- into their texture: vr/baked.js)
+  holdCells();
   veilSafe();
   const mode = veil.visible ? veil.userData.mode : null, post = !renderer.xr.isPresenting && !DESK.was, scripted = mode === 'sub' || mode === 'min';
   veil.material.visible = !(post && scripted);
@@ -7542,7 +7653,8 @@ globalThis.vr = {
   get marked() { return marker.visible ? marker.userData.cell : null; }, standOn, step, snapTurn, ahead, rig, camera,
   // (your view's own turn -- the mouse's, layer 3 (docs/vr-view.md) -- read and set as a drag sets it, so what keeps it
   // (a ride, a load) keeps this too: trailer/replay.js; radians. The page's canvas, for its pointer events)
-  get look() { return { yaw, pitch }; }, set hideMarks(v) { marksHidden = Boolean(v); }, set fogSegments(n) { KIT_FOG.far = n * 8.1; }, buildAll: () => rebuild(here, { ...poseOf(here) }, true), choices: { snackbar: SNACKBAR, schlafen: SCHLAFEN, treppen: TREPPEN, schalter: SCHALTER }, showOptions: (from = 'start') => showOptions(from), stairs3D: (x, y, d) => stairs3D(graph, graph.cells.get(`${x}/${y}`)?.doors[d]), floorPalette: (e) => { const id = paletteOf(e); usePalette(id); walkers?.setPalette(corr.palettes[id]); }, setLook: (y, p) => { yaw = y; pitch = Math.max(-1.3, Math.min(1.3, p)); camera.rotation.set(pitch, yaw, 0, 'YXZ'); }, get canvas() { return renderer.domElement; },
+  get look() { return { yaw, pitch }; }, set hideMarks(v) { marksHidden = Boolean(v); }, set fogSegments(n) { KIT_FOG.far = n * 8.1; }, buildAll: () => rebuild(here, { ...poseOf(here) }, true), sludgePrep: () => updateSludgeFields(renderer, camera), get cellBatch() { return cellBatch; },   // (a test's renders: the tanks' fields and blocks for them)
+  choices: { snackbar: SNACKBAR, schlafen: SCHLAFEN, treppen: TREPPEN, schalter: SCHALTER }, showOptions: (from = 'start') => showOptions(from), stairs3D: (x, y, d) => stairs3D(graph, graph.cells.get(`${x}/${y}`)?.doors[d]), floorPalette: (e) => { const id = paletteOf(e); usePalette(id); walkers?.setPalette(corr.palettes[id]); }, setLook: (y, p) => { yaw = y; pitch = Math.max(-1.3, Math.min(1.3, p)); camera.rotation.set(pitch, yaw, 0, 'YXZ'); }, get canvas() { return renderer.domElement; },
   get doors() { return doors; }, setOpen, get timing() { return timing; }, get stairTargets() { return stairs.map((t) => `${t.cell}/${t.d}:${t.dir > 0 ? 'up' : 'down'}`); }, renderer, baked, THREE, scene,
   get room() { return inRoom; }, get tint() { return { on: roomShowsPic(), pct: TINT.pct, lin: ROOM_TINT.value.toArray(), st: game.get('st'), minute: game.get('minute') }; }, setClock: (h, m = 0) => { game.set('st', h); game.set('minute', m); }, corridorNightCheck, roomTalk: (res) => roomTalk(res), liftTalk: (t) => liftTalk(t), museumMachine: () => session.run(museumMachine), get world() { return world; }, playSteps, hospital: () => session.run(hospital), liftLeave, liftPress, probeLoad, poseOf: (k) => poseOf(k), get walkers() { return walkers; }, talk, get dialogues() { return dialogues; }, talkState, startTalk, talkAnswer, enterRoom, leaveRoom, roomClick, roomOutcome, wallObjectAt, get objectPicks() { return objectPicks; }, objectPicksInfo: () => objectPicks.map((g) => [g.userData.wallObject.cell, g.userData.wallObject.d, records[g.userData.wallObject.rec]?.name]), get roomRun() { return roomRun; }, get introJob() { return introJob; }, get keyboard() { return vkb; }, keyFromPad: (k) => keyFromPad(k), crtRay: (r) => crtRay(r), menuAt: (r) => menuAt(r), menuClick: (r) => menuClick(r), get viewMode() { return viewMode(); }, get job() { return job; }, viewSnapshot, snackEaten, liftPixels, openRoomDoor, enterLift, get gameRoom() { return gameRoom; }, setVolume, get menu() { return menu; }, openMenu, closeMenu, showMenu, drawMenu, scrollAchievements, loadSave, get achievements() { return ach; }, get notice() { return notice; }, startLoaded, talkSnapshot, enterSaved, get talkNow() { return talkNow; }, game, get inLift() { return inLift; }, get liftRun() { return liftRun; }, liftScreen, liftClick, openDoor, roomZone, erlebnisZone, atriumTarget, gameCursors, liftDoorAt, atriumClick, whereIs, get walkwayJob() { return walkwayJobs[0] ?? null; }, get veil() { return veil; }, erlebnisWayOf,
   playNote, chipFx, playTune, fadeTune, dizzy, get notes() { return { on: [...notesOn], running: chipSound.running, loaded: chipSound.loaded, tune: tuneNow }; },

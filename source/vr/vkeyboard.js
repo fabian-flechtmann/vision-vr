@@ -28,7 +28,7 @@ export function makeKeyboard({ font, sheet }) {
   const c = document.createElement('canvas'); c.width = W * S; c.height = H * S;
   const tex = canvasTexture(c, { mag: 'nearest' });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, fog: false }));
-  const M = 0.62;   // (m across: keys of about 4.5 cm, easy to hit with a laser at arm's length)
+  const M = 0.85;   // (m across: keys of about 6 cm, 75 cm off -- vr/main.js holdKeyboard; 0.62 at half a metre once, the user's: bigger)
   mesh.scale.set(M, (M * H) / W, 1); mesh.renderOrder = 54; mesh.visible = false; mesh.name = 'keyboard';
   const st = { mode: null, shift: false, lit: null, keys: [] };
   const labelOf = (key) => (key.k ? (st.shift ? UPPER[key.k] ?? key.k.toUpperCase() : key.k) : key.label);

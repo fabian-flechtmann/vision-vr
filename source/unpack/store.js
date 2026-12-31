@@ -58,10 +58,11 @@ function tellWorker() { try { globalThis.navigator?.serviceWorker?.controller?.p
 
 /** The kept game gone (a new copy to be picked). */
 export const forget = () => caches.delete(CACHE).finally(tellWorker);
-/** Everything the page keeps in the browser of the game's files gone: their cache and the service worker serving them
+/** Everything the page keeps in the browser of the game's files gone: their cache, the corridors kept, and the service worker serving them
  *  (vr/main.js Optionen, "Browserdaten löschen"; the next start asks for the game's zip again, unless served). */
 export async function forgetAll() {
   await caches.delete(CACHE);
+  await caches.delete('vision-vr-corridors');   // (the corridors built at the first load: vr/baked.js PORT_CACHE)
   for (const r of (await navigator.serviceWorker?.getRegistrations?.()) ?? []) await r.unregister();
 }
 

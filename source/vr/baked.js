@@ -18,7 +18,7 @@ import { canvasTexture } from './textures.js';
 const BASE = '../assets/kit/';
 
 /** The look's settings (?baked=aGap:0.2,tone:1,...). */
-export const BAKED = { exposure: 1.0, bloomRadius: 0.5, threshold: 1.8, halo: 0, nicheDebug: 0, grain: 0, doorBlend: 0.02, doorStep: 0.20, panels: 0, sectors: 1, floorRough: 0.5,
+export const BAKED = { table: !/[?&]notable\b/.test(globalThis.location?.search ?? ''), exposure: 1.0, bloomRadius: 0.5, threshold: 1.8, halo: 0, nicheDebug: 0, grain: 0, doorBlend: 0.02, doorStep: 0.20, panels: 0, sectors: 1, floorRough: 0.5,
   aGap: 0.15, tone: 0 };
 // (every surface lit 1, no reflections, highlights or bloom -- the palette's colours as the original paints them
 // (KIT_LIGHT); aGap the light left in the blocks' horizontal gaps; tone:1 the Neutral tone mapping, 0 none -- the
@@ -528,7 +528,106 @@ const FLOOR_DIST = {
   // blue 52 far off -- its rows above the horizon as the floor's below)
   ceiling: [[0, 108], [14, [107, 108]], [16, 107], [18, [107, 109]], [20, 109], [22, [52, 109]], [24, 52]],   // (the user's)
 };
-export { FLOOR_DIST, KIT_PX };   // (the Erlebniswelt's landings banded as the corridor's floor: vr/room.js)
+export { FLOOR_DIST, KIT_PX };
+// The kit's colour tables in one texture (2026-12-31, the user's: more frames). Every kit material had some 35 arrays of
+// colours as uniforms -- the palette's greys, the doors' bands, the tubes', the sectors' -- the same objects in all of
+// them; three uploads a material's arrays whenever it changes material, flattening each colour on the way, with no
+// cache: some 730 floats and 35 calls at each of ~360 switches a frame and eye, half the CPU's frame. Now each array
+// has its place in one row of texels (KIT_TAB, packed once a frame: updateKitTable), its reads in the shader
+// `name[i]` -> `kitTab(place + i)` (tableShader), the uniform gone. A place an array's for good, given as it is
+// first met: a program shared by its cache key reads the same arrays (bands, dist: in the key), at the same places.
+const KIT_TAB_W = 512;
+const KIT_TAB = new THREE.DataTexture(new Float32Array(KIT_TAB_W * 4), KIT_TAB_W, 1, THREE.RGBAFormat, THREE.FloatType);
+KIT_TAB.minFilter = KIT_TAB.magFilter = THREE.NearestFilter; KIT_TAB.generateMipmaps = false; KIT_TAB.needsUpdate = true;
+const KIT_TAB_U = { value: KIT_TAB }, tabAt = new Map();   // (uniform object -> its first texel)
+let tabEnd = 0;
+// (the kinds: GLSL type, texels an element, the read; a mat4 by its columns. Only arrays all materials share --
+// panelTiles is each material's own: a place by the uniform object, the program by its key, it would read another's)
+const TAB_KIND = { vec3: [1, (i) => `kitTab( ${i} ).rgb`], vec4: [1, (i) => `kitTab( ${i} )`], mat4: [4, (i) => `kitTabM( ${i} )`] };
+const TAB_SKIP = new Set(['panelTiles']);
+const kindOf = (u) => {
+  const v = u?.value; if (!Array.isArray(v) || !v.length) return null;
+  if (v.every((c) => c?.isColor || c?.isVector3)) return 'vec3';
+  if (v.every((c) => c?.isVector4)) return 'vec4';
+  if (v.every((c) => c?.isMatrix4)) return 'mat4';
+  return null;
+};
+function tabPlace(u, kind) {
+  let at = tabAt.get(u);
+  if (at === undefined) {
+    const n = u.value.length * TAB_KIND[kind][0];
+    if (tabEnd + n > KIT_TAB_W) return -1;   // (full: left a uniform)
+    at = tabEnd; tabEnd += n; tabAt.set(u, at); packTable(u, at);
+  }
+  return at;
+}
+function packTable(u, at) {
+  const a = KIT_TAB.image.data; let changed = false, o = at * 4;
+  const put = (x, y, z, w) => { if (a[o] !== x || a[o + 1] !== y || a[o + 2] !== z || a[o + 3] !== w) { a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = w; changed = true; } o += 4; };
+  for (const c of u.value) {
+    if (c.isColor) put(c.r, c.g, c.b, 0);
+    else if (c.isMatrix4) { const e = c.elements; for (let k = 0; k < 16; k += 4) put(e[k], e[k + 1], e[k + 2], e[k + 3]); }
+    else put(c.x, c.y, c.z, c.w ?? 0);
+  }
+  if (changed) KIT_TAB.needsUpdate = true;
+}
+/** Once a frame: the tables as they are now into their texels (the palette, the sectors' lights, the lifts' tracks). */
+export function updateKitTable() { for (const [u, at] of tabAt) packTable(u, at); }
+/** `name[i]` -> the read of element `at + i * per` in `src`, the brackets balanced. */
+function readsToTab(src, name, at, per, read) {
+  const re = new RegExp(`\\b${name}\\s*\\[`, 'g'); let out = '', last = 0, m;
+  while ((m = re.exec(src))) {
+    let d = 1, j = m.index + m[0].length;
+    for (; j < src.length && d; j++) { if (src[j] === '[') d++; else if (src[j] === ']') d--; }
+    const i = src.slice(m.index + m[0].length, j - 1);
+    out += src.slice(last, m.index) + read(per === 1 ? `${at} + int( ${i} )` : `${at} + ${per} * int( ${i} )`);
+    last = j; re.lastIndex = j;
+  }
+  return out + src.slice(last);
+}
+// A kit material drawn as a BatchedMesh (vr/cellbatch.js, 2026-12-31, the user's: fewer draws): the cells' copies of every
+// shape with this material's name in one draw, each copy's own of what told the cells' materials apart -- its walls
+// (kitWalls), its sides' sectors (kitSides) and its own sector (the strip's yellow), its panels' tiles -- from a texture
+// of KIT_INST_TEXELS texels a copy (its index from three's batching, gl_DrawID's), not uniforms. Off a BatchedMesh the
+// uniforms as before (USE_BATCHING in the vertex shader, KIT_BATCHED in the fragment's).
+export const KIT_INST_TEXELS = 8;
+function batchShader(shader, spec) {
+  let f = shader.fragmentShader;
+  const has = { walls: f.includes('uniform vec4 kitWalls;'), sides: f.includes('uniform vec4 kitSides;'), tiles: f.includes('uniform vec4 panelTiles[4];') };
+  shader.vertexShader = '#ifdef USE_BATCHING\nflat varying highp float vKitInst;\n#endif\n' + shader.vertexShader.replace('#include <batching_vertex>', '#include <batching_vertex>\n#ifdef USE_BATCHING\n  vKitInst = getIndirectIndex( gl_DrawID );\n#endif');
+  const swap = (decl, glob) => { f = f.replace(decl, `\n#ifdef KIT_BATCHED\n${glob}\n#else\n${decl}\n#endif\n`); };
+  if (has.walls) swap('uniform vec4 kitWalls;', 'vec4 kitWalls;');
+  if (has.sides) swap('uniform vec4 kitSides;', 'vec4 kitSides;');
+  if (has.tiles) swap('uniform vec4 panelTiles[4];', 'vec4 panelTiles[4];');
+  f = `#ifdef KIT_BATCHED\nflat varying highp float vKitInst; uniform highp sampler2D kitInstTex;\nvec4 kitInst( int k ) { int i = int( vKitInst + 0.5 ) * ${KIT_INST_TEXELS} + k, w = textureSize( kitInstTex, 0 ).x; return texelFetch( kitInstTex, ivec2( i % w, i / w ), 0 ); }\n#endif\n` + f;
+  const load = [has.walls && 'kitWalls = kitInst( 0 );', has.sides && 'kitSides = kitInst( 1 );', has.tiles && 'for ( int i = 0; i < 4; i ++ ) panelTiles[ i ] = kitInst( 3 + i );'].filter(Boolean).join(' ');
+  const at = f.lastIndexOf('void main() {');
+  if (at >= 0) f = f.slice(0, at) + `void main() {\n#ifdef KIT_BATCHED\n  ${load}\n#endif\n` + f.slice(at + 'void main() {'.length);
+  // (the strip's yellow its sector's: SECTOR_COLS by the copy's sector -- colour() put it in the material's colour)
+  if (spec.rgb === FIXED_YELLOW && has.sides) f = f.replace('vec4 diffuseColor = vec4( diffuse, opacity );',
+    `vec4 diffuseColor = vec4( diffuse, opacity );\n#ifdef KIT_BATCHED\n  { vec4 sc = kitInst( 2 ); if ( sc.y > 0.5 ) diffuseColor.rgb = kitSectorCols[ int( sc.x + 0.5 ) ] * ${(spec.shade ?? 1).toFixed(4)}; }\n#endif`);
+  // (three defines USE_BATCHING for the vertex shader alone: the fragment's own flag, from its parameters)
+  shader.fragmentShader = (shader.batching ? '#define KIT_BATCHED\n' : '') + f;
+}
+/** A kit material's shader, its colour tables read from KIT_TAB. */
+function tableShader(shader) {
+  let used = false;
+  for (const [name, u] of Object.entries(shader.uniforms)) {
+    const kind = !TAB_SKIP.has(name) && kindOf(u); if (!kind) continue;
+    const decl = new RegExp(`uniform\\s+${kind}\\s+${name}\\s*\\[[^\\]]*\\]\\s*;`);
+    if (!decl.test(shader.vertexShader) && !decl.test(shader.fragmentShader)) continue;
+    const at = tabPlace(u, kind); if (at < 0) continue;
+    const [per, read] = TAB_KIND[kind];
+    for (const k of ['vertexShader', 'fragmentShader']) shader[k] = readsToTab(shader[k].replace(decl, ''), name, at, per, read);
+    delete shader.uniforms[name]; used = true;
+  }
+  if (!used) return;
+  shader.uniforms.kitTabTex = KIT_TAB_U;
+  const head = 'uniform highp sampler2D kitTabTex;\nvec4 kitTab( int i ) { return texelFetch( kitTabTex, ivec2( i, 0 ), 0 ); }\n'
+    + 'mat4 kitTabM( int i ) { return mat4( kitTab( i ), kitTab( i + 1 ), kitTab( i + 2 ), kitTab( i + 3 ) ); }\n';
+  for (const k of ['vertexShader', 'fragmentShader']) if (shader[k].includes('kitTab')) shader[k] = head + shader[k];
+}
+   // (the Erlebniswelt's landings banded as the corridor's floor: vr/room.js)
 for (const f of Object.values(FLOOR_DIST)) {
   f.froms = { value: f.map(([from]) => from) };   // (live: setStripBand -- the bands' starts, to try)
   f.cols = { value: f.map(() => new THREE.Color()) };
@@ -943,6 +1042,63 @@ function portScene(parts) {
   }
   return scene;
 }
+// (the port's corridors kept in this browser -- the user's, 2026-12-31: the "Corridors" stage, 1.7 s of a 6.8 s load
+// with the workers building all 237 variants again, now read back in ~0.1 s. One entry: the unique geometries one
+// after another in a buffer, a JSON index before them (each variant's parts, each part's meshes by fingerprint, its
+// spec to check it). Keyed by the workers' code itself, its SHA-256: the geometry is the kit's alone (buildVariant: the
+// spec in, nothing of the game's files), so another build of the kit another key, the old one deleted. Bundled only --
+// unbundled (`make web` without esbuild) the modules change underfoot, nothing kept)
+const PORT_CACHE = 'vision-vr-corridors';
+const portCacheUrl = (hash) => new URL(`./corridors-${hash}.bin`, location.href).href;
+async function sha256(bytes) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return [...h.slice(0, 12)].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+/** The kept variants for `hash`: Map key -> { spec (JSON), parts [[part, [[material, print]]]] } with their geometries
+ *  put in PORT_GEOS -- or null (none kept, no Cache Storage, a broken entry). */
+async function readPortCache(hash) {
+  try {
+    const hit = await (await caches.open(PORT_CACHE)).match(portCacheUrl(hash));
+    if (!hit) return null;
+    const buf = await hit.arrayBuffer(), n = new DataView(buf).getUint32(0, true);
+    const index = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n))), base = (4 + n + 7) & ~7;
+    for (const [print, pos, nrm, uv, idx, idxCount, wide] of index.geos) {
+      if (PORT_GEOS.has(print)) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(buf, base + pos[0], pos[1]), 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(buf, base + nrm[0], nrm[1]), 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(buf, base + uv[0], uv[1]), 2));
+      geo.setIndex(new THREE.BufferAttribute(new (wide ? Uint32Array : Uint16Array)(buf, base + idx, idxCount), 1));
+      geo.computeBoundingSphere();
+      PORT_GEOS.set(print, geo);
+    }
+    return new Map(Object.entries(index.variants));
+  } catch (e) { console.warn('baked: the kept corridors not read', e); return null; }
+}
+/** Every variant in `kept` (key -> { spec, parts }) kept for `hash`, their geometries from PORT_GEOS; others deleted. */
+async function writePortCache(hash, kept) {
+  try {
+    const geos = [], at = new Map(), chunks = []; let off = 0;
+    const put = (arr) => { const o = off; chunks.push(arr); off += (arr.byteLength + 7) & ~7; return o; };
+    for (const { parts } of kept.values()) for (const [, meshes] of parts) for (const [, print] of meshes) {
+      if (at.has(print)) continue;
+      const g = PORT_GEOS.get(print), a = g.attributes, ix = g.index.array;
+      at.set(print, geos.length);
+      geos.push([print, [put(a.position.array), a.position.array.length], [put(a.normal.array), a.normal.array.length],
+        [put(a.uv.array), a.uv.array.length], put(ix), ix.length, ix instanceof Uint32Array ? 1 : 0]);
+    }
+    const json = new TextEncoder().encode(JSON.stringify({ geos, variants: Object.fromEntries(kept) }));
+    const base = (4 + json.length + 7) & ~7, out = new Uint8Array(base + off);
+    new DataView(out.buffer).setUint32(0, json.length, true); out.set(json, 4);
+    let o = base; for (const c of chunks) { out.set(new Uint8Array(c.buffer, c.byteOffset, c.byteLength), o); o += (c.byteLength + 7) & ~7; }
+    const cache = await caches.open(PORT_CACHE), url = portCacheUrl(hash);
+    for (const r of await cache.keys()) if (r.url !== url) await cache.delete(r);
+    await cache.put(url, new Response(out, { headers: { 'Content-Type': 'application/octet-stream' } }));
+  } catch (e) { console.warn('baked: the corridors not kept', e); }
+}
+const partsOf = (parts) => Object.entries(parts).map(([p, mats]) => [p, Object.entries(mats).map(([n, m]) => [n, m.print])]);
+const keptScene = (parts) => portScene(Object.fromEntries(parts.map(([p, meshes]) => [p, Object.fromEntries(meshes.map(([n, print]) => [n, { print }]))])));
+
 /** About how long the port takes on a variant, relative (its order in buildPort's queue): a plantation by an inner
  *  corner (its cut made for it alone) far the most, any plantation (its leaves) more, any opening a little. */
 const ENDS_OF = { W: ['S', 'N'], S: ['E', 'W'], E: ['N', 'S'], N: ['W', 'E'] };
@@ -1165,6 +1321,8 @@ export class BakedKit {
     m.name = name;
     const kind = spec.kind === 'panels' && !BAKED.panels ? '' : spec.kind || '';
     const turn = { value: side ? TURN[side] : 0 };
+    // (its copies in a row of cells drawn as one -- vr/cellbatch.js: vKitWorld and vKitAxis through the copy's own matrix)
+    m.userData.batchable = true;
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, MIX, m.userData.col2 ? { kitCol2: m.userData.col2 } : {}, PAINT, { tubeCols: TUBE_COLS, lampCols: LAMP_COLS, plantFrame: PLANT_FRAME_COLS, greys: GREYS }, LAMP, spec.dist ? { distCols: FLOOR_DIST[spec.dist].cols, distCols2: FLOOR_DIST[spec.dist].cols2, distFroms: FLOOR_DIST[spec.dist].froms, floorAxis: FLOOR_AXIS, floorCentre: FLOOR_CENTRE } : {}, BELL, PANELS, spec.bands ? { bandCols: BLOCK_BANDS[spec.bands].cols, bandCols2: BLOCK_BANDS[spec.bands].cols2, ...(BLOCK_BANDS[spec.bands].faceTab ? { faceTab: BLOCK_BANDS[spec.bands].faceTab } : {}) } : {}, { doorTurn: turn, panelTiles: m.userData.panelTiles || NO_TILES,
         kitWalls: m.userData.walls || NO_WALLS });
@@ -1181,7 +1339,7 @@ export class BakedKit {
       // variant's, the one its normal has none of; at its top and bottom, by where it is)
       // (vKitUv: the variant's own UVs, v up -- the lamp panels' (lampPaint), as the lightmap's transform once gave them)
       shader.vertexShader = 'varying vec3 vKitWorld; centroid varying vec3 vKitObj; varying vec3 vKitObjN; varying vec3 vKitAxis; varying vec2 vKitUv;\n' + shader.vertexShader.replace('#include <begin_vertex>',
-        '#include <begin_vertex>\n  vKitUv = vec2(uv.x, 1.0 - uv.y);\n  vKitWorld = (modelMatrix * vec4(transformed, 1.0)).xyz; vKitObj = transformed; vKitObjN = objectNormal;\n  vKitAxis = normalize(normalMatrix * (abs(objectNormal.x) + 0.01 < abs(objectNormal.z) ? vec3(1.0, 0.0, 0.0) : abs(objectNormal.z) + 0.01 < abs(objectNormal.x) ? vec3(0.0, 0.0, 1.0) : abs(transformed.x) > abs(transformed.z) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));   // (a tube: its normal never along it)');
+        '#include <begin_vertex>\n#ifdef USE_INSTANCING\n  mat4 kitModel = modelMatrix * instanceMatrix; mat3 kitRot = mat3(instanceMatrix);\n#elif defined( USE_BATCHING )\n  mat4 kitModel = modelMatrix * batchingMatrix; mat3 kitRot = mat3(batchingMatrix);\n#else\n  mat4 kitModel = modelMatrix; mat3 kitRot = mat3(1.0);\n#endif\n  vKitUv = vec2(uv.x, 1.0 - uv.y);\n  vKitWorld = (kitModel * vec4(transformed, 1.0)).xyz; vKitObj = transformed; vKitObjN = objectNormal;\n  vKitAxis = normalize(normalMatrix * kitRot * (abs(objectNormal.x) + 0.01 < abs(objectNormal.z) ? vec3(1.0, 0.0, 0.0) : abs(objectNormal.z) + 0.01 < abs(objectNormal.x) ? vec3(0.0, 0.0, 1.0) : abs(transformed.x) > abs(transformed.z) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));   // (a tube: its normal never along it)');
       let paint = '';
       if (kind === 'terrazzo') paint = 'diffuseColor.rgb = terrazzo(diffuseColor.rgb, vKitWorld);';
       if (kind === 'door') paint = 'float kitGlow; diffuseColor.rgb = doorPaint(vKitObj, vKitObjN, kitGlow);   // (the squares unlit: corridor.py glow 0)';
@@ -1352,6 +1510,7 @@ export class BakedKit {
     // (the strip's program its own: it marks itself for the bloom, alpha 2 --
     // shared, by the key, with the materials of no kind, it marked the
     // ceiling and the lamps too, the Blender scene white with haze)
+    { const obc = m.onBeforeCompile; m.onBeforeCompile = (shader, r) => { obc(shader, r); batchShader(shader, spec); if (BAKED.table) tableShader(shader); }; }   // (a batch's per-copy data -- vr/cellbatch.js; the colour tables from one texture)
     m.customProgramCacheKey = () => `baked-${kind}${spec.dist ? `-${spec.dist}` : ''}${GAP_SHADED.test(name) ? "-gaps" : ""}${spec.bands ? `-${spec.bands}` : ''}${m.userData.sides ? '-sectors' : ''}${spec.rgb === FIXED_YELLOW ? '-glow' : ''}${spec.live !== undefined ? `-live${spec.live}` : ''}${spec.back ? '-back' : ''}${spec.left ? '-left' : ''}${spec.flat ? '-flat' : ''}`;   // (the stairwell's back wall: its own layers)
     this.colour(m);
     return m;
@@ -1365,15 +1524,33 @@ export class BakedKit {
    */
   async buildPort(specs, progress = null) {
     this.specs = specs;
-    const jobs = [...specs].filter(([k]) => !this.variants.has(k));
+    let jobs = [...specs].filter(([k]) => !this.variants.has(k));
     if (!jobs.length) return;
-    const n = Math.max(1, Math.min(jobs.length, (navigator.hardwareConcurrency || 4) - 1, 12));
     // (bundled -- tools/bundle.mjs: the worker one file, fetched once and every worker started from that copy, not a
     // request each; its modules, unbundled, each worker its own -- relative imports, which a blob's address has not)
     const bundled = typeof __BUNDLED__ !== 'undefined', url = new URL(bundled ? './dist/kitportworker.js' : './kitportworker.js', import.meta.url);
     const res = bundled ? await fetch(url) : null;
     if (res && !res.ok) throw new Error(`baked: no ${url.pathname} (${res.status})`);
-    const src = bundled ? URL.createObjectURL(new Blob([await res.arrayBuffer()], { type: 'text/javascript' })) : url;
+    const code = bundled ? await res.arrayBuffer() : null;
+    // (the variants kept in this browser at an earlier load, by this very kit: taken as built, the rest built --
+    // PORT_CACHE. `?nokeep`: built anyway, for timing the workers)
+    const t00 = performance.now(), canKeep = bundled && globalThis.crypto?.subtle && globalThis.caches && !/[?&]nokeep\b/.test(location.search);
+    const hash = canKeep ? await sha256(code) : null, kept = hash ? await readPortCache(hash) : null, keep = new Map();
+    let fromCache = 0;
+    if (kept) {
+      jobs = jobs.filter(([key, spec]) => {
+        const k = kept.get(key);
+        if (!k || k.spec !== JSON.stringify(spec)) return true;
+        this.adopt(key, { scene: keptScene(k.parts) }); keep.set(key, k); fromCache++;
+        return false;
+      });
+    }
+    this.portTiming = { kept: fromCache, keptMs: Math.round(performance.now() - t00) };
+    if (!jobs.length) { progress?.(specs.size, specs.size, 1); return; }
+    // (what the workers build kept too, with what was read: written once all are there, for the next load)
+    const keepAll = () => { if (hash) writePortCache(hash, keep); };
+    const n = Math.max(1, Math.min(jobs.length, (navigator.hardwareConcurrency || 4) - 1, 12));
+    const src = bundled ? URL.createObjectURL(new Blob([code], { type: 'text/javascript' })) : url;
     const workers = Array.from({ length: n }, () => new Worker(src, { type: 'module' }));
     // (first the openings' cuts -- the slow part, a kind of side's the same in every variant -- one worker each, at once;
     // then every worker takes them in and builds its share of the variants)
@@ -1392,7 +1569,7 @@ export class BakedKit {
       next();
     }))).then((lists) => lists.flat().filter(Boolean));
     let open = 0;
-    const t0 = performance.now(); this.portTiming = { workers: n, cuts: kinds };   // (what it took, ms: vr.baked.portTiming)
+    const t0 = performance.now(); Object.assign(this.portTiming, { workers: n, cuts: kinds });   // (what it took, ms: vr.baked.portTiming)
     // (the variants handed out one at a time, to whichever worker is free, the costliest first -- a plantation by a
     // dead end's inner corner, its cut its own (a second), first of all: no worker left with the long ones at the end)
     const queue = jobs.slice().sort((a, b) => portCost(b[1]) - portCost(a[1]));
@@ -1406,7 +1583,7 @@ export class BakedKit {
         if (inHand.get(worker) > 0) return false;
         (this.portTiming.finished ||= []).push(Math.round(performance.now() - t0));   // (each worker's end: how even)
         worker.terminate();
-        if (--open === 0) { this.portTiming.allMs = performance.now() - t0; resolve(); }
+        if (--open === 0) { this.portTiming.allMs = performance.now() - t0; keepAll(); resolve(); }
         return false;
       };
       const alive = workers.filter((w) => !w.dead);
@@ -1416,7 +1593,7 @@ export class BakedKit {
         worker.onmessage = ({ data }) => {
           if (data.done) { if (data.first) { give(worker); give(worker); } else { inHand.set(worker, inHand.get(worker) - 1); give(worker); } return; }
           if (data.error) console.warn('baked: the port failed on', data.key, data.error);
-          else { const ta = performance.now(); this.adopt(data.key, { scene: portScene(data.parts) }); this.portTiming.adoptMs = (this.portTiming.adoptMs ?? 0) + performance.now() - ta; }
+          else { const ta = performance.now(); this.adopt(data.key, { scene: portScene(data.parts) }); keep.set(data.key, { spec: JSON.stringify(specs.get(data.key)), parts: partsOf(data.parts) }); this.portTiming.adoptMs = (this.portTiming.adoptMs ?? 0) + performance.now() - ta; }
           (this.portTiming.ms ||= {})[data.key] = Math.round(data.ms ?? 0);   // (each variant's build: portCost's check)
           done++; costDone += portMs(specs.get(data.key) ?? specOfKey(data.key)); tell();
         };

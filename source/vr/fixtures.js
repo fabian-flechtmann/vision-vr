@@ -4286,7 +4286,7 @@ const AQUA = { plates: [{ ...AQUA_PLATE, y0: 0.30, h: 0.15, wallAt: [0.35, 0.50]
   // `pixelM` metres of the tank's own (the user's: 4 cm): the original's pixels; the layers mixed where they meet; its bubbles
   // still, faint and clear -- the user's)
   sludge: { layers: [88, 81, 38], thickness: [0.2, 0.2, 0],   // (the liquid a light tint, its colours mostly the algae's -- the user's; [1, 1, 0.12] once)
-    heights: [3, 3, 1], fill: 6 / 7, surface: 0.2, pixel: 1, pixelM: 0.02, mix: [0.48, 0.06], density: 1.6, step: 0.03, steps: 120,
+    heights: [3, 3, 1], fill: 6 / 7, surface: 0.2, pixel: 1, pixelM: 0.02, mix: [0.48, 0.06], density: 1.6, step: 0.06, steps: 60,   /* (6 cm a step up close too -- 3 once, the low-detail one's 6 then: the tanks' frame time halved, the user's, 2026-12-31) */
     still: true, drift: { amp: 0.08, speed: 0.12 }, bubbleGlow: 0.7, bubbleRim: [255, 244, 200], bubbleSharp: 1.5, bubbleKeep: 1.0, bubbleFill: 0.4, clear: 0.01, topFree: false,   // (clear: no bubble nearer the glass or plates)
     filter: 2.4, lift: 0.3, haze: 0, glow: 0.2 },   // (filter: how strongly a layer stops the colours it hasn't; haze: all
     // of them a little; glow: its own light, added)
@@ -4444,6 +4444,9 @@ function aquaRemake(at, opts, pal) {
       const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3));
       if (!aquaGlass) {
         aquaGlass = new THREE.MeshBasicMaterial({ color: G.colour, transparent: true, opacity: G.opacity, depthWrite: false, side: THREE.DoubleSide });
+        // (both faces in one pass -- one faint colour, the same in either order: three.js's two, transparent and double-sided,
+        // flagged it for a new program look-up at each, every frame -- 2026-12-31, its garbage most of the frame's)
+        aquaGlass.forceSinglePass = true;
       }
       glassMesh = new THREE.Mesh(gg, aquaGlass); glassMesh.renderOrder = 2;
       // (brighter where its panes meet -- the user's: a stripe down each of its six vertical edges, the front's four bends
@@ -4533,7 +4536,101 @@ let aquaGlass = null, aquaEdge = null;   // (the aquarium's glass, its edges' st
  * bright line where two meet, bubbles rising from the base (ray-sphere, moved here each frame).
  */
 const SLUDGE_BUBBLES = 32;
-const SLUDGE_LOD = 9, SLUDGE_PROFILE = 160;   // (m: a tank further off than that the low-detail one -- the user's)
+const SLUDGE_LOD = 5, SLUDGE_PROFILE = 160;   // (m: a tank further off than that the low-detail one -- the user's; 9 m once, 5 since 2026-12-31: the full one the frame's biggest cost)
+/** The sludge's noise lattice, 128 a side, repeating: sh(i) of the shader (its hash of the corner) at each, a byte --
+ *  made once, shared by every tank (the shader's `sn`). */
+let sludgeNoise = null;
+function SLUDGE_NOISE() {
+  if (sludgeNoise) return sludgeNoise;
+  const N = 128, d = new Uint8Array(N * N * N);
+  for (let z = 0, o = 0; z < N; z++) for (let y = 0; y < N; y++) for (let x = 0; x < N; x++, o++) {
+    const h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; d[o] = Math.round((h - Math.floor(h)) * 255);
+  }
+  const t = new THREE.Data3DTexture(d, N, N, N);
+  t.format = THREE.RedFormat; t.type = THREE.UnsignedByteType; t.unpackAlignment = 1;
+  t.minFilter = t.magFilter = THREE.LinearFilter; t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping; t.generateMipmaps = false;
+  t.needsUpdate = true;
+  return (sludgeNoise = t);
+}
+// (the sludge's sn, GLSL: its value noise from SLUDGE_NOISE's lattice -- the tank's march and its slush field alike)
+const SLUDGE_SN = `float sn(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return texture(sNoise, (i + f + 0.5) * ${(1 / 128).toFixed(7)}).r; }`;
+
+/** The slush's patches worked out once a frame, not at every step of every pixel's march (the user's, 2026-12-31: three
+ *  noise look-ups a layer within reach, 84 layers, the other half of a tank's time): for each layer (a tile each, in an
+ *  atlas) its wave's offset (r) and its patches' value (g) over the tank's floor plan, every SLUDGE_FIELD_RES m -- the
+ *  same sums of sn as the march had, read back between the samples. One field for every tank alike (their plan, their
+ *  layers: the key), drawn before the frame where one was drawn the frame before (updateSludgeFields). */
+const SLUDGE_FIELD_RES = 0.0125;
+/** The near tanks' blocks (sludgeAtlas in aquaSludge): each tank's, drawn before a frame it was near in the one before. */
+const sludgeAtlases = new Set();
+let sludgeFrame = 0;   // (updateSludgeFields' count: an atlas drawn for this frame has it)
+const sludgeFields = new Map();
+const FIELD_T0 = typeof performance !== 'undefined' ? performance.now() : 0;
+function sludgeField(x0, x1, z0, z1, keys, drift) {
+  const key = [x0, x1, z0, z1].map((v) => v.toFixed(3)).join(',') + `|${keys.join(',')}|${drift}`;
+  if (sludgeFields.has(key)) return sludgeFields.get(key);
+  const R = SLUDGE_FIELD_RES, tx = Math.ceil((x1 - x0) / R) + 2, tz = Math.ceil((z1 - z0) / R) + 2, n = keys.length;
+  const cols = Math.ceil(Math.sqrt(n * tz / tx)), rows = Math.ceil(n / cols), W = cols * tx, H = rows * tz;
+  const rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
+  rt.texture.wrapS = rt.texture.wrapT = THREE.ClampToEdgeWrapping;
+  const ox = x0 - R, oz = z0 - R;   // (a sample's margin round the plan: read between them to its edge)
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { sNoise: { value: SLUDGE_NOISE() }, sTime: { value: 0 }, sK: { value: keys.map(Number) } },
+    vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `uniform highp sampler3D sNoise; uniform float sTime; uniform float sK[${n}];
+      ${SLUDGE_SN}
+      void main() {
+        vec2 px = floor(gl_FragCoord.xy), tile = floor(px / vec2(${tx}.0, ${tz}.0));
+        int j = int(tile.y) * ${cols} + int(tile.x);
+        if (j >= ${n}) { gl_FragColor = vec4(0.0); return; }
+        vec2 ij = px - tile * vec2(${tx}.0, ${tz}.0);
+        float x = ${ox.toFixed(5)} + (ij.x + 0.5) * ${R.toFixed(5)}, z = ${oz.toFixed(5)} + (ij.y + 0.5) * ${R.toFixed(5)};
+        float fj = sK[j];
+        float yOff = 0.025 * (sn(vec3(x * 1.7, z * 1.7, fj * 3.1)) - 0.5);
+        float pn = sn(vec3(x * 2.6 + fj * 5.3 + sTime * ${drift.toFixed(3)}, z * 2.6, fj * 1.7)) * 0.65
+                 + sn(vec3(x * 7.0, z * 7.0, fj * 2.3 + sTime * ${drift.toFixed(3)})) * 0.35;
+        gl_FragColor = vec4(yOff, pn, 0.0, 1.0);
+      }`,
+    depthTest: false, depthWrite: false,
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false;
+  const scene = new THREE.Scene(); scene.add(quad);
+  const f = { rt, mat, scene, cam: new THREE.Camera(), used: true,
+    A: new THREE.Vector4(ox, oz, 1 / R, cols), B: new THREE.Vector4(tx, tz, 1 / W, 1 / H) };
+  sludgeFields.set(key, f);
+  return f;
+}
+/** Each slush field a tank drew with the frame before drawn anew, for this one -- vr/main.js, before the frame's render
+ *  (and at the warm-up's, so its program is made at the load). Out of the headset's own drawing: its own target. */
+export function updateSludgeFields(renderer, camera) {
+  sludgeFrame++;
+  let any = false; for (const f of sludgeFields.values()) if (f.used) { any = true; break; }
+  for (const a of sludgeAtlases) if (a.want) { any = true; break; }
+  if (!any) return;
+  const rt0 = renderer.getRenderTarget(), xr = renderer.xr.enabled, reset = renderer.info.autoReset;
+  renderer.xr.enabled = false; renderer.info.autoReset = false;
+  const t = (performance.now() - FIELD_T0) / 1000;
+  for (const f of sludgeFields.values()) {
+    if (!f.used) continue;
+    f.used = false; f.mat.uniforms.sTime.value = t;
+    renderer.setRenderTarget(f.rt); renderer.render(f.scene, f.cam);
+  }
+  // (then the near tanks' blocks, from the eyes as they are for this frame -- after the fields: they read them)
+  let cams = null;
+  for (const a of sludgeAtlases) {
+    if (!a.want || !camera) continue;
+    if (!cams) { if (xr && renderer.xr.isPresenting) { renderer.xr.updateCamera(camera); cams = renderer.xr.getCamera().cameras; } else { camera.updateMatrixWorld(); cams = [camera]; } }
+    a.want = false; a.stamp = sludgeFrame; a.prep(cams);
+    renderer.setRenderTarget(a.rt); renderer.render(a.scene, a.cam);
+  }
+  renderer.setRenderTarget(rt0); renderer.xr.enabled = xr; renderer.info.autoReset = reset;
+}
+/** Which eye `camera` is of the headset's (0 left, 1 right) -- 0 off the headset. */
+function eyeIndex(renderer, camera) {
+  if (!renderer.xr.isPresenting) return 0;
+  const i = renderer.xr.getCamera().cameras.indexOf(camera); return i > 0 ? 1 : 0;
+}
 function aquaSludge(P, fr, ys, bx, pal, S) {
   // (its algae layers, each its own: the regular ones -- at, from colours[0] at the foot to colours[1] at the top, each a
   // random share lighter or darker, vary -- and the extra ones, each its own place, thickness, cover, density, colour)
@@ -4584,13 +4681,38 @@ function aquaSludge(P, fr, ys, bx, pal, S) {
   const ax = (a, y, x) => new THREE.Vector3(...P(a, y, x)).sub(o);
   const toWorld = new THREE.Matrix4().makeBasis(ax(1, 0, 0), ax(0, 1, 0), ax(0, 0, 1)).setPosition(o);
   const col = (e) => new THREE.Color().setRGB(pal[e * 3] / 255, pal[e * 3 + 1] / 255, pal[e * 3 + 2] / 255, THREE.SRGBColorSpace);
+  // (its slush's field: shared by every tank of this plan and these layers -- sludgeField)
+  const field = SLUSH.n && AQUA.slush ? (() => { const zs = [...fr.map((p) => p[1]), ...bx];
+    return sludgeField(aL, aR, Math.min(...zs), Math.max(...zs), SLUSH.key, AQUA.slush.drift ?? 0); })() : null;
+  // (convex, its liquid -- the front's plan bending outward, z >= frontX(x) with the slopes rising, the back's
+  // profile inward, z <= backX(y) with them falling, x within the front's points: then a ray is in it once, its span
+  // where it is the planes' -- each segment's line, the slabs -- worked out once a pixel (sludgeSpan), not tested at
+  // each step: inside() two loops, 7 and 15 rounds, at every one of the march's steps. Otherwise tested as before)
+  const convex = (() => {
+    const sl = []; for (let k = 0; k + 1 < fr.length; k++) { const da = fr[k + 1][0] - fr[k][0]; if (da <= 0) return false; sl.push((fr[k + 1][1] - fr[k][1]) / da); }
+    for (let k = 0; k + 1 < sl.length; k++) if (sl[k + 1] < sl[k] - 1e-9) return false;
+    for (let k = 0; k + 2 <= n; k++) if (bx[k + 2] - bx[k + 1] > bx[k + 1] - bx[k] + 1e-9) return false;
+    return aL >= fr[0][0] - 1e-9 && aR <= fr[fr.length - 1][0] + 1e-9 && hi > lo;
+  })();
+  // (its blocks' atlas -- sludgeAtlas: a texel each 2 cm block of the front (by x and y, and in z: a column of the glass
+  // slanted crosses into the cells beside the one at its middle, up to one either way at a slope of 1) and of either
+  // side (by z and y), each eye a row of them; the filter's in one texture, the glow's in another, drawn together)
+  const PM = S.pixelM || 0, cellOf = (v) => Math.floor(v / PM);
+  const AT = PM ? (() => { const zs = [...fr.map((p) => p[1]), ...bx];
+    const L = [cellOf(aL), cellOf(lo), cellOf(Math.min(...zs))], N = [cellOf(aR) - L[0] + 1, cellOf(hi) - L[1] + 1, cellOf(Math.max(...zs)) - L[2] + 1];
+    return { L, N, W: 3 * N[0] + 2 * N[2] }; })() : null;   // (the front's columns three texels each: its cells in z, the middle one's and either side)
   const U = {
+    sConvex: { value: convex ? 1 : 0 },
+    sEye: { value: 0 }, sEyes: { value: [new THREE.Vector3(), new THREE.Vector3()] }, sAtlas: { value: null }, sAtlasG: { value: null },
+    sAtlasL: { value: AT ? new THREE.Vector3(...AT.L) : new THREE.Vector3() }, sAtlasN: { value: AT ? new THREE.Vector4(...AT.N, AT.W) : new THREE.Vector4() },
     sToLocal: { value: toWorld.clone().invert() }, sTime: { value: 0 }, sCamObj: { value: new THREE.Vector3() },
     sObjFromClip: { value: new THREE.Matrix4() }, sViewport: { value: new THREE.Vector4(0, 0, 1, 1) },
     sFrontA: { value: fr.map((p) => p[0]).concat(Array(8 - fr.length).fill(1e3)) }, sFrontX: { value: fr.map((p) => p[1]).concat(Array(8 - fr.length).fill(0)) },
     sFrontN: { value: fr.length }, sBack: { value: bx.concat(Array(16 - bx.length).fill(bx[n])) }, sBackN: { value: n },
     sLo: { value: lo }, sHi: { value: hi }, sTop: { value: lo + (hi - lo) * (S.fill ?? 1) }, sAL: { value: aL }, sAR: { value: aR },
     sLayers: { value: S.layers.map(col) }, sDensity: { value: S.density }, sLayerD: { value: S.layers.map((_, k) => S.thickness?.[k] ?? 1) }, sMix: { value: S.layers.slice(1).map((_, k) => (Array.isArray(S.mix) ? S.mix[k] : S.mix)) }, sSlushAt: { value: SLUSH.at }, sSlushCols: { value: SLUSH.cols }, sSlushT: { value: SLUSH.thick }, sSlushC: { value: SLUSH.cover }, sSlushD: { value: SLUSH.dens }, sSlushK: { value: SLUSH.key.map(Number) }, sProfile: { value: PROFILE }, sLayerH: { value: (() => { const h = S.layers.map((_, k) => S.heights?.[k] ?? 1); const t = h.reduce((a, b) => a + b, 0); return h.map((v) => v / t); })() }, sBubbles: { value: Array.from({ length: SLUDGE_BUBBLES }, () => new THREE.Vector4(0, -9, 0, 0)) },
+    sNoise: { value: SLUDGE_NOISE() },
+    sField: { value: field?.rt.texture ?? null }, sFieldA: { value: field?.A ?? new THREE.Vector4(0, 0, 1, 1) }, sFieldB: { value: field?.B ?? new THREE.Vector4(1, 1, 1, 1) },
   };
   // (its bubbles: rising from the base's vents, wobbling, slowing as they go; in its frame -- a, y, x, radius)
   const rnd = (k) => ((Math.sin(k * 127.1) * 43758.5453) % 1 + 1) % 1;
@@ -4601,26 +4723,25 @@ function aquaSludge(P, fr, ys, bx, pal, S) {
   // through, per channel -- each layer passing its own colour, stopping the rest; then (1) its own glow added)
   // (lo: the low-detail one, for a tank further off than SLUDGE_LOD -- no algae layers, its steps twice as long: the
   // user's, the frame rate with rows of them in view)
-  const makeMat = (mode, lo = false) => {
-  const mat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide,
-    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
-    blendSrc: mode === 0 ? THREE.ZeroFactor : THREE.OneFactor, blendDst: mode === 0 ? THREE.SrcColorFactor : THREE.OneFactor });
-  mat.customProgramCacheKey = () => `aquaSludge${mode}${lo ? 'lo' : ''}`;   // (its own program each: the same onBeforeCompile's text once
-  // shared them -- the glow pass drew what the sludge lets through, added: white where it was clearest)
-  const before = mat.onBeforeCompile;
-  mat.onBeforeCompile = (shader, renderer) => {
-    before?.call(mat, shader, renderer);
-    Object.assign(shader.uniforms, U);
-    shader.vertexShader = 'varying vec3 vSObj;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vSObj = transformed;');
-    shader.fragmentShader = `varying vec3 vSObj; uniform mat4 sToLocal; uniform float sTime; uniform vec3 sCamObj; uniform mat4 sObjFromClip; uniform vec4 sViewport;
+  // (the shaders' parts: the uniforms and helpers; the march, a ray from pe along rd -- its filter and glow, as the
+  // two passes draw them; the tank's own pass and its blocks' (sludgeAtlas) alike)
+  const SLUDGE_DECL = `uniform mat4 sToLocal; uniform float sTime; uniform vec3 sCamObj; uniform mat4 sObjFromClip; uniform vec4 sViewport;
       uniform float sFrontA[8]; uniform float sFrontX[8]; uniform int sFrontN; uniform float sBack[16]; uniform int sBackN;
       uniform float sLo; uniform float sHi; uniform float sTop; uniform float sAL; uniform float sAR; uniform vec3 sLayers[${S.layers.length}];
       uniform float sDensity; uniform float sLayerD[${S.layers.length}]; uniform float sLayerH[${S.layers.length}]; uniform float sMix[${S.layers.length - 1}];
       uniform float sSlushAt[${SLUSH.n}]; uniform vec3 sSlushCols[${SLUSH.n}]; uniform float sSlushT[${SLUSH.n}]; uniform float sSlushC[${SLUSH.n}]; uniform float sSlushD[${SLUSH.n}]; uniform float sSlushK[${SLUSH.n}]; uniform vec4 sProfile[${SLUDGE_PROFILE}]; uniform vec4 sBubbles[${SLUDGE_BUBBLES}];
       float sh(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
-      float sn(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-        return mix(mix(mix(sh(i), sh(i + vec3(1,0,0)), f.x), mix(sh(i + vec3(0,1,0)), sh(i + vec3(1,1,0)), f.x), f.y),
-                   mix(mix(sh(i + vec3(0,0,1)), sh(i + vec3(1,0,1)), f.x), mix(sh(i + vec3(0,1,1)), sh(i + vec3(1,1,1)), f.x), f.y), f.z); }
+      // (its value noise read from sNoise -- SLUDGE_NOISE: the lattice's values a texture, its eight corners one
+      // trilinear look-up at the smoothed position; before, eight sines a call, six to eight calls a step, 132 steps:
+      // a tank close by 80 ms a frame of the GPU's for two eyes, the user's friend's headset dipping)
+      uniform highp sampler3D sNoise;
+      ${SLUDGE_SN}
+      // (the slush's wave and patches, layer j at (x, z) of its plan: its field -- sludgeField, drawn once a frame)
+      uniform sampler2D sField; uniform vec4 sFieldA; uniform vec4 sFieldB;
+      vec2 slushAt(int j, float x, float z) {
+        float tj = float(j); vec2 tile = vec2(mod(tj, sFieldA.w), floor(tj / sFieldA.w)) * sFieldB.xy;
+        vec2 p = clamp((vec2(x, z) - sFieldA.xy) * sFieldA.z, vec2(0.5), sFieldB.xy - 0.5);
+        return texture(sField, (tile + p) * sFieldB.zw).xy; }
       float frontX(float a) { float x = sFrontX[0];
         for (int k = 0; k < 7; k++) { if (k + 1 >= sFrontN) break;
           if (a >= sFrontA[k] && a <= sFrontA[k + 1]) x = mix(sFrontX[k], sFrontX[k + 1], (a - sFrontA[k]) / max(1e-5, sFrontA[k + 1] - sFrontA[k])); }
@@ -4629,35 +4750,45 @@ function aquaSludge(P, fr, ys, bx, pal, S) {
         float b0 = sBack[0], b1 = sBack[1]; for (int j = 0; j < 15; j++) { if (j == k) { b0 = sBack[j]; b1 = sBack[j + 1]; } }
         return mix(b0, b1, t - float(k)); }
       bool inside(vec3 q) { return q.y >= sLo && q.y <= sTop && q.x >= sAL && q.x <= sAR && q.z >= frontX(q.x) && q.z <= backX(q.y); }
-      \n` + shader.fragmentShader.replace('#include <colorspace_fragment>', `#include <colorspace_fragment>
-      {
-        vec3 ro = (sToLocal * vec4(sCamObj, 1.0)).xyz; vec3 pe = (sToLocal * vec4(vSObj, 1.0)).xyz;   // (in its object's frame: P's)
-        // (pixelated -- the user's: its ray through the middle of this pixel's block, from the eye (sObjFromClip: the screen
-        // to its frame) -- each block one colour; marched from a little before where this face is along it, so a block
-        // across the glass's seams is the same either side of them -- the face's own derivatives were not, there)
-        vec2 bcen = (floor((gl_FragCoord.xy - sViewport.xy) / ${S.pixel.toFixed(1)}) + 0.5) * ${S.pixel.toFixed(1)};
-        vec4 cp = sObjFromClip * vec4(bcen / sViewport.zw * 2.0 - 1.0, 0.5, 1.0);
-        vec3 pb = (sToLocal * vec4(cp.xyz / cp.w, 1.0)).xyz;
-        ${S.pixelM ? `pb = (floor(pe / ${S.pixelM.toFixed(3)}) + 0.5) * ${S.pixelM.toFixed(3)};   // (pixelM: the blocks the tank's own, a grid of
-        // that many metres -- the ray to the middle of the cell the face is in: real pixels, larger as you come nearer)` : ''}
-        vec3 rd = normalize(pe - ro);
-        if (inside(pe - rd * 0.004)) discard;                    // (an exit face: the entry draws it)
-        rd = normalize(pb - ro); pe = ro + rd * (max(dot(pe - ro, rd), 0.0) - 0.25);   // (25 cm before it: then into it)
+      // (the span of the ray o + d t in it, the liquid convex -- sConvex: each plane n.q <= c cuts it once)
+      uniform int sConvex;
+      void sClip(inout vec2 sp, vec3 nn, float c, vec3 o, vec3 d) { float dn = dot(nn, d), r = c - dot(nn, o);
+        if (abs(dn) < 1e-9) { if (r < 0.0) sp = vec2(1.0, 0.0); } else if (dn > 0.0) sp.y = min(sp.y, r / dn); else sp.x = max(sp.x, r / dn); }
+      vec2 sludgeSpan(vec3 o, vec3 d) {
+        vec2 sp = vec2(-1e9, 1e9);
+        sClip(sp, vec3(0.0, 1.0, 0.0), sTop, o, d); sClip(sp, vec3(0.0, -1.0, 0.0), -sLo, o, d);
+        sClip(sp, vec3(1.0, 0.0, 0.0), sAR, o, d); sClip(sp, vec3(-1.0, 0.0, 0.0), -sAL, o, d);
+        for (int k = 0; k < 7; k++) { if (k + 1 >= sFrontN) break;   // (z >= X_k + m (x - A_k): m x - z <= m A_k - X_k)
+          float m = (sFrontX[k + 1] - sFrontX[k]) / (sFrontA[k + 1] - sFrontA[k]);
+          sClip(sp, vec3(m, 0.0, -1.0), m * sFrontA[k] - sFrontX[k], o, d); }
+        float bh = (sHi - sLo) / float(sBackN);
+        for (int j = 0; j < 15; j++) { if (j >= sBackN) break;   // (z <= B_j + m (y - y_j): z - m y <= B_j - m y_j)
+          float m = (sBack[j + 1] - sBack[j]) / bh;
+          sClip(sp, vec3(0.0, -m, 1.0), sBack[j] - m * (sLo + bh * float(j)), o, d); }
+        return sp; }
+`;
+  const SLUDGE_MARCH = (lo) => `
+      void sMarch(vec3 pe, vec3 rd, out vec3 T, out vec3 acc, out float sheen) {
         // (the nearest bubble along the ray)
         float tb = 1e9, te = 1e9; vec3 nb = vec3(0.0);   // (the nearest bubble: where the ray enters it, leaves it)
         for (int k = 0; k < ${SLUDGE_BUBBLES}; k++) { vec4 b = sBubbles[k]; vec3 oc = pe - b.xyz; float bb = dot(oc, rd); float c = dot(oc, oc) - b.w * b.w;
           float h = bb * bb - c; if (h > 0.0) { float t = -bb - sqrt(h); if (t > 0.0 && t < tb) { tb = t; te = -bb + sqrt(h); nb = normalize(oc + rd * t); } } }
-        vec3 acc = vec3(0.0); vec3 T = vec3(1.0); float ds = ${(S.step * (lo ? 2 : 1)).toFixed(3)}; bool bubbled = false;
+        acc = vec3(0.0); T = vec3(1.0); float ds = ${S.step.toFixed(3)}; bool bubbled = false;
         // (the liquid's surface, sTop -- air above it: the user's -- a sheen where the ray crosses it, the more at a
         // grazing angle, as water's: a straight bright line seen from just below it)
         float tS = abs(rd.y) > 1e-4 ? (sTop - pe.y) / rd.y : -1.0;
         vec3 qS = pe + rd * tS;
         bool hitS = tS > 0.0 && qS.x >= sAL && qS.x <= sAR && qS.z >= frontX(qS.x) && qS.z <= backX(qS.y);
-        float sheen = hitS ? ${(S.surface ?? 0).toFixed(2)} * (0.08 + 0.92 * pow(1.0 - abs(rd.y), 6.0)) : 0.0;
+        sheen = hitS ? ${(S.surface ?? 0).toFixed(2)} * (0.08 + 0.92 * pow(1.0 - abs(rd.y), 6.0)) : 0.0;
         bool entered = false;
-        for (int s = 0; s < ${S.steps + 12}; s++) {
+        // (convex: from its first step in it to its last -- the same steps as tested, none outside visited)
+        int s0 = 0; float tEnd = 1e9;
+        if (sConvex == 1) { vec2 sp = sludgeSpan(pe, rd); sp.x = max(sp.x, 0.0);
+          if (sp.x > sp.y) s0 = ${S.steps + 12}; else { s0 = int(ceil(sp.x / ds - 0.5)); tEnd = sp.y; } }
+        for (int s = s0; s < ${S.steps + 12}; s++) {
           float t = (float(s) + 0.5) * ds; vec3 q = pe + rd * t;
-          if (!inside(q)) { if (entered) break; continue; }
+          if (sConvex == 1) { if (t > tEnd) break; }
+          else if (!inside(q)) { if (entered) break; continue; }
           entered = true;
           if (!bubbled && t >= tb) { bubbled = true;                 // (a bubble: its rim bright, its middle clear)
             float rim = pow(1.0 - abs(dot(nb, rd)), ${S.bubbleSharp.toFixed(1)});   // (its border bright and coloured -- the user's)
@@ -4700,12 +4831,11 @@ function aquaSludge(P, fr, ys, bx, pal, S) {
               float yj0 = sLo + (sTop - sLo) * sSlushAt[j];
               if (yj0 > q.y + ${SLUSH.reach.toFixed(3)}) break;                   // (the rest higher still: none)
               if (abs(q.y - yj0) >= sSlushT[j] + 0.0125) continue;   // (its wave at most 1.25 cm off: beyond that its band 0)
-              float fj = sSlushK[j];                                          // (its own number: its patches as before)
-              float yj = yj0 + 0.025 * (sn(vec3(q.x * 1.7, q.z * 1.7, fj * 3.1)) - 0.5);
+              vec2 fd = slushAt(j, q.x, q.z);                                 // (its wave and patches here: its field)
+              float yj = yj0 + fd.x;
               float band = smoothstep(sSlushT[j], 0.0, abs(q.y - yj));
               if (band <= 0.0) continue;                                      // (none here: its patches not worked out)
-              float pn = sn(vec3(q.x * 2.6 + fj * 5.3 + sTime * ${AQUA.slush.drift.toFixed(3)}, q.z * 2.6, fj * 1.7)) * 0.65
-                       + sn(vec3(q.x * 7.0, q.z * 7.0, fj * 2.3 + sTime * ${AQUA.slush.drift.toFixed(3)})) * 0.35;
+              float pn = fd.y;
               float wj = band * smoothstep(1.0 - sSlushC[j], 1.0 - sSlushC[j] + 0.12, pn);
               slush += wj; scol += wj * sSlushCols[j]; slushD += wj * sSlushD[j];   // (each layer its own colour, thickness, cover, density)
             }
@@ -4720,7 +4850,84 @@ function aquaSludge(P, fr, ys, bx, pal, S) {
           acc += T * (1.0 - exp(-sigma * ds)) * emit * ${S.glow.toFixed(2)}; T *= pass;
           if (max(T.r, max(T.g, T.b)) < 0.01) break;
         }
-        gl_FragColor = ${mode === 0 ? 'vec4(T * (1.0 - 0.5 * sheen), 1.0)' : 'vec4(acc + sheen * vec3(0.9, 0.93, 0.95), 1.0)'};
+      }
+      void sOut(vec3 pe, vec3 rd, out vec3 filt, out vec3 glow) { vec3 T, acc; float sheen; sMarch(pe, rd, T, acc, sheen);
+        filt = T * (1.0 - 0.5 * sheen); glow = acc + sheen * vec3(0.9, 0.93, 0.95); }
+`;
+  // (a pixel of the tank's own pass: its block's filter and glow from the atlas -- false where its face has none there)
+  const SLUDGE_READ = `
+      uniform highp sampler2D sAtlas; uniform highp sampler2D sAtlasG; uniform int sEye; uniform vec3 sAtlasL; uniform vec4 sAtlasN;
+      bool sAtlasRead(vec3 p, out vec3 filt, out vec3 glow) {
+        float M = ${PM.toFixed(4)}; int nx = int(sAtlasN.x), ny = int(sAtlasN.y), nz = int(sAtlasN.z), w = int(sAtlasN.w);
+        int iy = int(floor(p.y / M) - sAtlasL.y), col;
+        if (abs(p.x - sAL) < 1e-3) col = 3 * nx + int(floor(p.z / M) - sAtlasL.z);
+        else if (abs(p.x - sAR) < 1e-3) col = 3 * nx + nz + int(floor(p.z / M) - sAtlasL.z);
+        else if (p.z <= frontX(p.x) + 1e-3) { float cx = floor(p.x / M);
+          int k = int(floor(p.z / M) - floor(frontX(clamp((cx + 0.5) * M, sAL, sAR)) / M)) + 1;
+          if (k < 0 || k > 2) return false;
+          col = 3 * int(cx - sAtlasL.x) + k; }
+        else return false;
+        if (col < 0 || col >= w || iy < 0 || iy >= ny) return false;
+        ivec2 at = ivec2(col, iy + sEye * ny);
+        filt = texelFetch(sAtlas, at, 0).rgb; glow = texelFetch(sAtlasG, at, 0).rgb; return true; }
+`;
+  // (the atlas's own pass: each texel its block's ray, from that eye to the block's middle -- the front's at the glass's
+  // depth there, a side's in its cell -- marched once; a side only if that eye is beyond it, else it is never seen)
+  const ATLAS_FRAG = `layout(location = 0) out highp vec4 gFilt; layout(location = 1) out highp vec4 gGlow;
+      uniform vec3 sEyes[2]; uniform vec3 sAtlasL; uniform vec4 sAtlasN;
+      ${SLUDGE_DECL}${SLUDGE_MARCH(false)}
+      void main() {
+        float M = ${PM.toFixed(4)}; int nx = int(sAtlasN.x), ny = int(sAtlasN.y), nz = int(sAtlasN.z), w = int(sAtlasN.w);
+        ivec2 px = ivec2(gl_FragCoord.xy); int col = px.x, eye = px.y >= ny ? 1 : 0, iy = px.y - eye * ny;
+        gFilt = vec4(1.0); gGlow = vec4(0.0);
+        vec3 ro = (sToLocal * vec4(sEyes[eye], 1.0)).xyz;
+        float y = (float(iy) + sAtlasL.y + 0.5) * M; vec3 pb;
+        if (col < 3 * nx) { int ix = col / 3, k = col - 3 * ix; float x = (float(ix) + sAtlasL.x + 0.5) * M;
+          float iz = floor(frontX(clamp(x, sAL, sAR)) / M) + float(k - 1);
+          // (a cell the glass does not pass through in this column: none of its pixels -- the front's depth at the
+          // column's ends, and its middle, against the cell's)
+          float xl = clamp(x - 0.5 * M, sAL, sAR), xr = clamp(x + 0.5 * M, sAL, sAR);
+          float fl = frontX(xl), fr = frontX(xr), fm = frontX(clamp(x, sAL, sAR));
+          if (min(fl, min(fr, fm)) > (iz + 1.0) * M + 1e-4 || max(fl, max(fr, fm)) < iz * M - 1e-4) return;
+          pb = vec3(x, y, (iz + 0.5) * M); }
+        else { col -= 2 * nx; int sd = col < nx + nz ? 0 : 1;
+          if ((sd == 0 && ro.x >= sAL) || (sd == 1 && ro.x <= sAR)) return;
+          float xs = sd == 0 ? sAL : sAR; pb = vec3((floor(xs / M) + 0.5) * M, y, (float(col - nx - sd * nz) + sAtlasL.z + 0.5) * M); }
+        vec3 rd = normalize(pb - ro); vec3 pe = ro + rd * (max(dot(pb - ro, rd), 0.0) - 0.25);
+        vec3 filt, glow; sOut(pe, rd, filt, glow);
+        gFilt = vec4(filt, 1.0); gGlow = vec4(glow, 1.0);
+      }`;
+  const makeMat = (mode, lo = false, atlas = false) => {
+  const mat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+    blendSrc: mode === 0 ? THREE.ZeroFactor : THREE.OneFactor, blendDst: mode === 0 ? THREE.SrcColorFactor : THREE.OneFactor });
+  mat.forceSinglePass = true;   // (both faces in one pass: its blending, a multiply and an add, the same in any order -- three.js's two passes, transparent and double-sided, flagged its program for a new look-up twice a draw, every frame: the user's friend's headset dipping)
+  mat.customProgramCacheKey = () => `aquaSludge${mode}${lo ? 'lo' : ''}${atlas ? 'atlas' : ''}`;   // (its own program each: the same onBeforeCompile's text once
+  // shared them -- the glow pass drew what the sludge lets through, added: white where it was clearest)
+  const before = mat.onBeforeCompile;
+  mat.onBeforeCompile = (shader, renderer) => {
+    before?.call(mat, shader, renderer);
+    Object.assign(shader.uniforms, U);
+    shader.vertexShader = 'varying vec3 vSObj;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vSObj = transformed;');
+    shader.fragmentShader = 'varying vec3 vSObj;\n' + SLUDGE_DECL + SLUDGE_MARCH(lo) + (atlas ? SLUDGE_READ : '')
+      + '\n' + shader.fragmentShader.replace('#include <colorspace_fragment>', `#include <colorspace_fragment>
+      {
+        vec3 ro = (sToLocal * vec4(sCamObj, 1.0)).xyz; vec3 pe = (sToLocal * vec4(vSObj, 1.0)).xyz;   // (in its object's frame: P's)
+        // (pixelated -- the user's: its ray through the middle of this pixel's block, from the eye (sObjFromClip: the screen
+        // to its frame) -- each block one colour; marched from a little before where this face is along it, so a block
+        // across the glass's seams is the same either side of them -- the face's own derivatives were not, there)
+        vec2 bcen = (floor((gl_FragCoord.xy - sViewport.xy) / ${S.pixel.toFixed(1)}) + 0.5) * ${S.pixel.toFixed(1)};
+        vec4 cp = sObjFromClip * vec4(bcen / sViewport.zw * 2.0 - 1.0, 0.5, 1.0);
+        vec3 pb = (sToLocal * vec4(cp.xyz / cp.w, 1.0)).xyz;
+        ${S.pixelM ? `pb = (floor(pe / ${S.pixelM.toFixed(3)}) + 0.5) * ${S.pixelM.toFixed(3)};   // (pixelM: the blocks the tank's own, a grid of
+        // that many metres -- the ray to the middle of the cell the face is in: real pixels, larger as you come nearer)` : ''}
+        vec3 rd = normalize(pe - ro);
+        if (inside(pe - rd * 0.004)) discard;                    // (an exit face: the entry draws it)
+        vec3 pf = pe;                                            // (the face's point: its block in the atlas)
+        rd = normalize(pb - ro); pe = ro + rd * (max(dot(pe - ro, rd), 0.0) - 0.25);   // (25 cm before it: then into it)
+        vec3 filt, glow;
+        ${atlas ? 'if (!sAtlasRead(pf, filt, glow)) sOut(pe, rd, filt, glow);   // (its block worked out once this frame: sludgeAtlas)' : 'sOut(pe, rd, filt, glow);'}
+        gl_FragColor = vec4(${mode === 0 ? 'filt' : 'glow'}, 1.0);
       }`);
   };
   // (the corridor's fade with distance: the glow, added, toward nothing, the filter, multiplied, toward letting all
@@ -4733,47 +4940,77 @@ function aquaSludge(P, fr, ys, bx, pal, S) {
   // by id -- the glow made after)
   const glow = new THREE.Mesh(g, makeMat(1)); glow.renderOrder = 1; glow.frustumCulled = false; mesh.add(glow);
   // (near and far: the full one, the low-detail one -- chosen each frame by how far off it is, for the next)
-  const mats = { near: [mesh.material, glow.material], far: [makeMat(0, true), makeMat(1, true)] }, where = new THREE.Vector3(), eye = new THREE.Vector3();
+  const mats = { near: [mesh.material, glow.material], far: [makeMat(0, true), makeMat(1, true)], atlas: AT ? [makeMat(0, false, true), makeMat(1, false, true)] : null };
+  // (its blocks' atlas: drawn before the frame where the tank was near the frame before -- updateSludgeFields --
+  // its own pass then reading its pixels' blocks from it; the frame it is not there yet, each pixel marched as before)
+  const atlas = AT ? (() => {
+    const rt = new THREE.WebGLRenderTarget(AT.W, 2 * AT.N[1], { count: 2, type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
+    const am = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: U, vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }', fragmentShader: ATLAS_FRAG, depthTest: false, depthWrite: false });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), am); quad.frustumCulled = false;
+    const scene = new THREE.Scene(); scene.add(quad);
+    const A = { rt, scene, cam: new THREE.Camera(), want: false, stamp: -1,
+      // (the eyes now, in its frame; its time)
+      prep(cams) { inv.copy(mesh.matrixWorld).invert(); for (let i = 0; i < 2; i++) eyeOf(cams[Math.min(i, cams.length - 1)], U.sEyes.value[i]).applyMatrix4(inv);
+        U.sTime.value = (performance.now() - t0) / 1000; } };
+    sludgeAtlases.add(A); return A; })() : null;
+  if (atlas) { U.sAtlas.value = atlas.rt.textures[0]; U.sAtlasG.value = atlas.rt.textures[1]; }
+  // (what the load compiles besides what is drawn -- vr/main.js's warm-up: the far and atlas passes, the atlas's own --
+  // so the first tank come near is no stall)
+  mesh.userData.warm = [...mats.far, ...(mats.atlas ?? [])].map((m) => new THREE.Mesh(g, m)).concat(atlas ? [atlas.scene.children[0]] : []);
+  const where = new THREE.Vector3(), eye = new THREE.Vector3();
   const t0 = performance.now();
   const inv = new THREE.Matrix4();
+  let bubbleAt = -1;
+  // (what does not change between frames worked out once: each bubble's hashes, the layers' heights, the top -- a
+  // headset's frame time the tight one, no garbage per frame)
+  const hashK = bubbles.map((b, k) => [0, 1, 2, 3, 4, 5].map((j) => { const x = Math.sin((k + 1) * 127.1 + j * 311.7) * 43758.5453; return x - Math.floor(x); }));
+  const WANDER_W = [0.5, 0.3, 0.2], clearM = S.clear ?? 0.01;
+  const hsB = S.heights ?? S.layers.map(() => 1), hsumB = hsB.reduce((x, y) => x + y, 0);
+  const topB = lo + (hi - lo) * (S.fill ?? 1) * (S.topFree ? (hsumB - hsB[hsB.length - 1]) / hsumB : 1);
+  const toFront = (aa, xx) => { let d = Infinity;                                      // (to the front's faces, from above)
+    for (let j = 0; j < fr.length - 1; j++) {
+      const p = fr[j], q = fr[j + 1], ux = q[0] - p[0], uz = q[1] - p[1], L2 = ux * ux + uz * uz;
+      const tt = Math.max(0, Math.min(1, ((aa - p[0]) * ux + (xx - p[1]) * uz) / L2));
+      const dx = aa - p[0] - tt * ux, dz = xx - p[1] - tt * uz;
+      d = Math.min(d, Math.sqrt(dx * dx + dz * dz));
+    } return d; };
   mesh.onBeforeRender = (renderer, scene, camera) => {
-    { const m = eyeOf(camera, eye).distanceTo(mesh.getWorldPosition(where)) > SLUDGE_LOD ? mats.far : mats.near;
-      if (mesh.material !== m[0]) { mesh.material = m[0]; glow.material = m[1]; } }
+    { const far = eyeOf(camera, eye).distanceTo(mesh.getWorldPosition(where)) > SLUDGE_LOD;
+      const m = far ? mats.far : atlas?.stamp === sludgeFrame && !globalThis.__sludgeAtlasOff ? mats.atlas : mats.near;   // (__sludgeAtlasOff: a test's, each pixel marched)
+      if (mesh.material !== m[0]) { mesh.material = m[0]; glow.material = m[1]; }
+      if (!far && atlas) atlas.want = true;                  // (its blocks drawn for the next frame)
+      if (field && !far) field.used = true; }   // (its slush field drawn for the next frame)
+    U.sEye.value = eyeIndex(renderer, camera);
     const t = (performance.now() - t0) / 1000; U.sTime.value = t;
     eyeOf(camera, U.sCamObj.value).applyMatrix4(inv.copy(mesh.matrixWorld).invert());   // (the eye in its frame)
     U.sObjFromClip.value.copy(inv).multiply(camera.matrixWorld).multiply(camera.projectionMatrixInverse);   // (the screen to it)
     renderer.getCurrentViewport(U.sViewport.value);
-    bubbles.forEach((b, k) => {
+    if (renderer.info.render.frame === bubbleAt) return;   // (the bubbles once a frame: a headset draws each eye in it)
+    bubbleAt = renderer.info.render.frame;
+    for (let k = 0; k < bubbles.length; k++) {
+      const b = bubbles[k];
       const go = S.still ? 0 : t;                          // (`still`: where they are, no rise, no wobble -- the user's)
       // (`drift`: up and down slowly, each its own way -- two slow waves of its own, out of step with the rest: the user's)
       // (each its own: three waves, their speeds and starts from its own hashes -- a third to three times the base
       // speed, unrelated to the next one's)
-      const Dr = S.drift, hk = (j) => { const x = Math.sin((k + 1) * 127.1 + j * 311.7) * 43758.5453; return x - Math.floor(x); };
-      const wander = Dr ? Dr.amp * [0.5, 0.3, 0.2].reduce((acc, w, j) => acc + w * Math.sin(t * Dr.speed * (0.35 + 2.6 * hk(j)) + 6.2832 * hk(j + 3)), 0) : 0;
+      const Dr = S.drift, hk = hashK[k];
+      let wander = 0;
+      if (Dr) { for (let j = 0; j < 3; j++) wander += WANDER_W[j] * Math.sin(t * Dr.speed * (0.35 + 2.6 * hk[j]) + 6.2832 * hk[j + 3]); wander *= Dr.amp; }
       const u = Math.min(0.999, Math.max(0, ((b.phase + go * b.speed / (hi - lo)) % 1) + wander));  // (its way up, 0 the base, 1 the top)
       let r = b.r * (1.5 - u);                              // (bigger the lower: half as big again at the foot)
       // (none touching the glass, nor the plates: `clear` m off them all -- the front's distance the real one, to its
       // slanted faces; too big for where it is, smaller -- the user's)
-      const m = S.clear ?? 0.01;
-      const hs = S.heights ?? S.layers.map(() => 1), hsum = hs.reduce((x, y) => x + y, 0);
-      const top = lo + (hi - lo) * (S.fill ?? 1) * (S.topFree ? (hsum - hs[hs.length - 1]) / hsum : 1);   // (topFree: under
-      // the top layer -- none in it: the user's -- and under the liquid's surface)
+      const m = clearM, top = topB;   // (topFree: under the top layer -- none in it: the user's -- and under the liquid's surface)
       const y = Math.min(top - r - m, Math.max(lo + r + m, lo + (top - lo) * u));
       const a = Math.min(aR - r - m, Math.max(aL + r + m, b.a + (S.still ? 0 : 0.03 * Math.sin(t * 1.7 + k))));
       const kk = Math.min(n - 1, Math.max(0, Math.floor((y - lo) / (hi - lo) * n)));
       const xb = bx[kk] + (bx[kk + 1] - bx[kk]) * ((y - lo) / (hi - lo) * n - kk) - r - m;   // (the furthest back it may be)
-      const toFront = (aa, xx) => { let d = Infinity;                                      // (to the front's faces, from above)
-        for (let j = 0; j < fr.length - 1; j++) {
-          const [p, q] = [fr[j], fr[j + 1]]; const ux = q[0] - p[0], uz = q[1] - p[1], L2 = ux * ux + uz * uz;
-          const tt = Math.max(0, Math.min(1, ((aa - p[0]) * ux + (xx - p[1]) * uz) / L2));
-          d = Math.min(d, Math.hypot(aa - p[0] - tt * ux, xx - p[1] - tt * uz));
-        } return d; };
-      let x = (() => { let xf = fr[0][1]; for (let j = 0; j < fr.length - 1; j++) if (a >= fr[j][0] && a <= fr[j + 1][0]) xf = fr[j][1] + (fr[j + 1][1] - fr[j][1]) * (a - fr[j][0]) / (fr[j + 1][0] - fr[j][0]); return xf; })();
+      let x = fr[0][1]; for (let j = 0; j < fr.length - 1; j++) if (a >= fr[j][0] && a <= fr[j + 1][0]) x = fr[j][1] + (fr[j + 1][1] - fr[j][1]) * (a - fr[j][0]) / (fr[j + 1][0] - fr[j][0]);
       const xff = x; x = xff + (xb + r + m - xff) * (0.2 + 0.6 * ((k * 0.618) % 1)) + (S.still ? 0 : 0.02 * Math.cos(t * 1.3 + k));
       while (toFront(a, x) < r + m && x < xb) x += 0.005;   // (back off the front glass)
       if (x > xb) { x = (xff + xb + r + m) / 2; r = Math.max(0.01, Math.min(r, toFront(a, x) - m, xb + r - x)); }   // (no room: smaller)
       U.sBubbles.value[k].set(a, y, x, r);
-    });
+    }
   };
   return mesh;
 }
