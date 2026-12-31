@@ -2,7 +2,7 @@
 // opening's cut made (`cut`: a kind of side), or the cuts others made taken in (`cuts`) and each variant asked for
 // built (`jobs`) -- its parts, one mesh per material each (bake.py's export) -- and sent back, its arrays transferred.
 // One kit to a worker: its caches (the cuts, the treated pieces) shared by all it builds.
-import { buildVariant, cutOf, takeCut } from './corridorkit.js';
+import { buildVariant, cutOf, takeCut, meshPrint } from './corridorkit.js';
 
 onmessage = ({ data }) => {
   // (a cut that fails said so -- uncaught, nothing came back and the page's load waited for it for good)
@@ -11,7 +11,7 @@ onmessage = ({ data }) => {
   for (const [key, spec] of data.jobs) {
     try {
       const t0 = performance.now(), parts = buildVariant(spec), ms = performance.now() - t0, transfer = [];
-      for (const mats of Object.values(parts)) for (const m of Object.values(mats)) transfer.push(m.positions.buffer, m.normals.buffer, m.uvs.buffer, m.indices.buffer);
+      for (const mats of Object.values(parts)) for (const m of Object.values(mats)) m.print = meshPrint(m), transfer.push(m.positions.buffer, m.normals.buffer, m.uvs.buffer, m.indices.buffer);
       postMessage({ key, parts, ms }, transfer);   // (ms: its build, here -- vr.baked.portTiming)
     } catch (e) { postMessage({ key, error: String(e?.stack || e) }); }
   }

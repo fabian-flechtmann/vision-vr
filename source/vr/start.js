@@ -16,7 +16,7 @@ import { metrics, track } from './metrics.js';
 const statsStart = () => metrics.init({ buildId: `${typeof __BUILD__ !== 'undefined' ? __BUILD__ : 'modules'} v${VERSION}` });
 import { zipEntries } from '../unpack/zip.js';
 
-const BARE = !location.search;
+const BARE = [...new URLSearchParams(location.search).keys()].every((k) => k === 'desk');   // (?desk alone still bare: the desk tried on the desktop)
 const loading = globalThis.loading;
 
 /** The game itself: the pictures' pack (vr/imagepack.js, a classic script, before the modules), then vr/main.js. */

@@ -11,7 +11,7 @@
 
 import * as THREE from 'three';
 import { cellSpec, variantOf, turnSide, D_OF_SIDE, SIDE_OF_D, panelTiles } from './kitcells.js';
-import { buildVariant, cutKinds, kitOf } from './corridorkit.js';
+import { buildVariant, cutKinds, kitOf, meshPrint } from './corridorkit.js';
 import { loadImage } from '../shared/images.js';
 import { canvasTexture } from './textures.js';
 
@@ -913,6 +913,10 @@ export function lampLight(pal) {
   return c.multiplyScalar(watts / BAKED_WATTS / Math.max(lum, 1e-3));
 }
 
+// (one geometry for all the variants' meshes alike -- their fingerprint, meshPrint: read only once built, as every
+// variant's already is (its clones share it, bends make their own, rebuild frees none of it: userData.shared) -- the
+// user's, 2026-12-31: 155 MB of the corridors' geometry was 15 MB over and over)
+const PORT_GEOS = new Map();
 /** The port's parts (vr/corridorkit.js buildVariant) as a loaded .glb's scene: a group a part (its name bake.py's
  *  group: cell, door_<side>_<part>, stair_<side>[_s]), a mesh a material in it (the material only named: adopt). */
 function portScene(parts) {
@@ -920,12 +924,17 @@ function portScene(parts) {
   for (const [part, mats] of Object.entries(parts)) {
     const g = new THREE.Group(); g.name = part;
     for (const [name, m] of Object.entries(mats)) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
-      geo.setAttribute('normal', new THREE.BufferAttribute(m.normals, 3));
-      geo.setAttribute('uv', new THREE.BufferAttribute(m.uvs, 2));
-      geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
-      geo.computeBoundingSphere();
+      const print = m.print ?? meshPrint(m);
+      let geo = PORT_GEOS.get(print);
+      if (!geo) {
+        geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(m.normals, 3));
+        geo.setAttribute('uv', new THREE.BufferAttribute(m.uvs, 2));
+        geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
+        geo.computeBoundingSphere();
+        PORT_GEOS.set(print, geo);
+      }
       const mat = new THREE.MeshBasicMaterial(); mat.name = name;
       const mesh = new THREE.Mesh(geo, mat); mesh.name = name;
       g.add(mesh);

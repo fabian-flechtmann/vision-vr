@@ -112,7 +112,7 @@ window.loading = (() => {
   set(0.3);
   // (a plain start -- /vr/, no query -- has its bar on the sea's panel, vr/start.js: this one not shown, black till the
   // sea is there; a test start, or a failure before it, shows it)
-  if (!location.search) el.style.display = 'none';
+  if ([...new URLSearchParams(location.search).keys()].every((k) => k === 'desk')) el.style.display = 'none';   // (?desk alone a plain start too)
   addEventListener('error', (e) => api.fail(e.message || 'eine Datei kam nicht'), true);
   addEventListener('unhandledrejection', (e) => api.fail(String(e.reason?.message ?? e.reason)));
   return api;

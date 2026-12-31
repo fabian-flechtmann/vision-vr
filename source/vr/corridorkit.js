@@ -1693,6 +1693,19 @@ export function cutKinds(kinds) {
   for (const k of kinds) { const o = kit.openingOf(k); if (!o) continue; const key = JSON.stringify([o.panels || o.alcove, o.half, o.grey, o.cutZ, o.bevel]); if (!seen.has(key)) seen.set(key, k); }
   return [...seen.values()];
 }
+/** A mesh's fingerprint (the user's, 2026-12-31: of the corridor's 15,268 meshes only 1,642 differ -- the same door,
+ *  stairs, walls in many variants): two 32-bit hashes over its positions, normals, uvs and indices, and their lengths.
+ *  Taken where it is built (a worker); the page keeps one geometry a fingerprint (vr/baked.js portScene). */
+export function meshPrint(m) {
+  let a = 0x811c9dc5, b = 0x9747b28c;
+  for (const arr of [m.positions, m.normals, m.uvs, m.indices]) {
+    const w = new Uint32Array(arr.buffer, arr.byteOffset, arr.byteLength >> 2);
+    for (let i = 0; i < w.length; i++) { const x = w[i]; a = Math.imul(a ^ x, 0x01000193); b = Math.imul(b ^ x, 0x5bd1e995); b ^= b >>> 15; }
+    a = Math.imul(a ^ w.length, 0x01000193);
+  }
+  return `${(a >>> 0).toString(36)}.${(b >>> 0).toString(36)}.${m.positions.length}.${m.indices.length}`;
+}
+
 export function buildVariant(spec, kit = kitOf()) {
   const objs = kit.buildCell(spec, ident(), 'C');
   // (as_mesh: each in world space; join: by group -- a door's moving parts their own, bake.py's groups)

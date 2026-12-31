@@ -42,6 +42,7 @@ import { arcadeGame, playablePrograms } from '../web/arcade.js';
 import { ROOM_VIEW, loadRoomView, loadRoomPack, buildRoomView, buildRoomFront, panoramaData, buildPanoramaView, buildAtriumView, ATRIUM, buildPierView, PIER, HAZE, hazeBySun, AHAZE, atriumHaze, ROOM_TINT, roomTint, loadImage } from './room.js';
 import { PhotoPost } from './photo.js';
 import { KIT_WALL } from './kit.js';
+import { shareGeometry } from './sharegeo.js';
 import { SCENE_JOBS } from './scenejob.js';
 import { OURS, hintVariable } from '../shared/maxhints.js';
 import { metrics, track } from './metrics.js';
@@ -62,6 +63,8 @@ import * as game from './gamestate.js';
 import { Achievements } from './achievements.js';
 import { chipSound, chipData } from './chipsound.js';
 import { canvasTexture } from './textures.js';
+import { makeKeyboard } from './vkeyboard.js';
+import { makeDesk, DESK_LAYER } from './desk.js';
 
 /** The game being played, one at a time (shared/tasks.js): what waits in it -- a dream's steps, the U-boat's ride, a
  *  job and its retries, the lift's panel, a conversation's placing, a text's timer -- runs in its session, and a load
@@ -73,7 +76,7 @@ let frameNo = 0;                         // (the frame loop's count: what is wor
 let pickMark = { p: null, v: null };     // (the terminal's pick as the floor plans mark it: made again when it changes)
 
 const q = new URLSearchParams(location.search);
-const BARE = !location.search;   // (/vr/ opened bare: the start's menu, and the address kept so -- only the page's own state changes, the user's)
+const BARE = [...new URLSearchParams(location.search).keys()].every((k) => k === 'desk');   // (/vr/ opened bare: the start's menu, and the address kept so -- only the page's own state changes, the user's)
 // ?etage=N a floor of the tower; without, the demo floor (vr/demo.js).
 // (?etage=scene: blender/corridor.py's scene, vr/demo.js sceneFloor)
 // (the default: the Blender scene; another floor: ?etage= in the address)
@@ -127,6 +130,8 @@ scene.add(rig);
 const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.0625, 250);
 camera.position.set(0, EYE, 0);
 camera.layers.enable(5);   // (OVER: what stands over a fade -- in VR seen as any object)
+const HUD_LAYER = 6;       // (the controllers' lasers and the headset's own fade: seen in the world and at the desk -- renderDesk)
+camera.layers.enable(HUD_LAYER);
 /** Set the camera: lens, eye height. */
 let lensEye = EYE;   // (the eye height setLens last put the camera at: the camera starts there, above)
 function setLens() {
@@ -956,9 +961,11 @@ function atriumView(etage) {
     const floor = (e) => { const [Y, n] = ERLEBNIS_AT[e]; let o = Y * 1280 + 800 + 320 * (n & 3); if (o > 7680) o -= 7680; return { r0: Math.floor(o / 1280), deck: ERLEBNIS_DECK[e] ?? null, raise: ERLEBNIS_RAISE[e] ?? 0, outer: ERLEBNIS_OUTER[e] ? [...ERLEBNIS_OUTER[e], atriumOver] : null }; };
     atriumViews.set(etage, buildAtriumView(atrium, floor(etage), EYE, (r) => makeOutlook(r, () => ({ ...atriumWhere, etage, above: atriumAbove(etage) }), AHAZE),
       ERLEBNIS_LIFT.map(floor), ERLEBNIS_BRIDGES.map(([e, off, zone, kind]) => ({ floor: floor(e), col: (((640 + off) % 1280) + 1280) % 1280, zone, ground: kind === true, ring: kind === 'ring' }))));
+    shareGeometry(atriumViews.get(etage), ATRIUM_GEOS);   // (the landings' 18,876 geometries 1,019 shapes: one each -- the user's, 2026-12-31)
   }
   return atriumViews.get(etage) ?? null;
 }
+const ATRIUM_GEOS = new Map();   // (fingerprint -> the one geometry: shareGeometry)
 const panoData = new Map(), panoViews = new Map();   // script -> { data, pics, width } ; built
 const roomNames = new Map();   // room script -> its directory name (tower.json), for the status
 const ROOM_LIST = Object.keys(scenes.scenes ?? {});
@@ -1279,7 +1286,7 @@ let pierWhere = { gx: 32, d: 1 };
 // at the platform's 4.6 m always, the sea lay far under the dolphins' water line)
 const pierSeaTmp = new THREE.Vector3();
 const pierAbove = () => { const F = pierView?.userData.pier; if (!F || !pierView.parent) return PIER.deck + EYE;
-  return Math.max(0.2, camera.getWorldPosition(pierSeaTmp).y - pierView.localToWorld(pierSeaTmp.set(0, F.wet, 0)).y); };
+  return Math.max(0.2, introCam().getWorldPosition(pierSeaTmp).y - pierView.localToWorld(pierSeaTmp.set(0, F.wet, 0)).y); };   // (at the desk the screen's camera's height: yours there is the hall's -- the far sea drawn from metres up, crawling, the user's)
 loading.part(0.53); await new Promise(requestAnimationFrame);   // (built in one go, a second and more: the bar shown first)
 const pierView = buildPierView(EYE, (r) => makeOutlook(r, () => ({ ...pierWhere, above: pierAbove() })),
   (w, d, clip) => makeCalmWater(w, d, 0.75, clip));
@@ -2989,7 +2996,7 @@ function openDoor(door) {
   if (cardStillIn(door.square?.getWorldPosition(new THREE.Vector3()) ?? null)) return;
   // (the Pier's: it never opens nor moves -- the user's: through it at once, a fade)
   // (its intro then -- the user's: from black, the camera out over the sea, the intro's tune; in a headset straight in)
-  if (door.room && !inRoom && roomDoorKind(door.cell, door.d) === 'pier') { const intro = !renderer.xr.isPresenting; enterRoom(door, { quiet: intro }); if (intro) startIntro(); return; }   // (quiet: the menu or the intro told instead, the Pier when it ends -- endIntro)
+  if (door.room && !inRoom && roomDoorKind(door.cell, door.d) === 'pier') { enterRoom(door, { quiet: true }); startIntro(); return; }   // (quiet: the menu or the intro told instead, the Pier when it ends -- endIntro; in a headset both on the desk's screen: DESK)
   door.since = performance.now() / 1000;
 }
 // A door, or a lift (its own `set` and time to open: the cabin's 8 frames
@@ -4143,7 +4150,7 @@ function animateRoom() {
     // (the haze's colour: the horizon's by the sun -- night's dark blue, dawn's rose, the day's pale blue)
     const { sun } = skyNow();
     hazeBySun(sun);
-    v.userData.clouds?.tick(sun, v.worldToLocal(camera.getWorldPosition(ahazeTmp)), HAZE);
+    v.userData.clouds?.tick(sun, v.worldToLocal(introCam().getWorldPosition(ahazeTmp)), HAZE);   // (at the desk: round the screen's camera)
     v.userData.mist?.tick(sun, performance.now() / 1000);   // (the mist at the walls' feet: vr/mist.js)
   }
   tickIntro();
@@ -4989,11 +4996,27 @@ addEventListener('pointerdown', (e) => {
   if (watchButtonAt(ray)) { e.stopImmediatePropagation(); down = null; watchSkip(); }
 }, true);
 addEventListener('pointerup', (e) => { if (watchOn() && !dragged) down = null; }, true);
-addEventListener('keyup', (e) => { if (e.key === 'z' || e.key === 'Z') hideWatch(); });
+// (Optionen's Tastenbelegung -- the user's, 2026-12-31: each action its keys, fixed (two for some: W or the arrow), and
+// one controller input to assign -- chosen by pressing it, kept in the browser; Standard puts them back. Escape always
+// the menu, the digits a conversation's answers)
+const KEY_ACTIONS = [
+  ['forward', 'Schritt vor', ['w', 'ArrowUp']], ['back', 'Schritt zurück', ['s', 'ArrowDown']],
+  ['left', 'Schritt nach links', ['a', null]], ['right', 'Schritt nach rechts', ['d', null]],
+  ['turnLeft', '45° nach links drehen', ['q', 'ArrowLeft']], ['turnRight', '45° nach rechts drehen', ['e', 'ArrowRight']],
+  ['reset', 'Kamera zurücksetzen', ['r', null]], ['notebook', 'Notizbuch', ['n', null]], ['watch', 'Uhr (gedrückt halten)', ['z', null]],
+];
+const keyName = (k) => (k.length === 1 ? k.toLowerCase() : k);   // (a letter as typed, Shift or not)
+const BIND = Object.fromEntries(KEY_ACTIONS.map(([a, , k]) => [a, k]));
+/** Whether the key event is one of `action`'s keys. */
+const isKey = (e, action) => e.action === action || (BIND[action]?.includes(keyName(e.key)) ?? false);   // (e.action: a controller's or gamepad's button as the action itself -- pollPads)
+/** A key's name in the game's font: a letter in capitals, the others by their German names. */
+const keyLabel = (k) => (k == null ? '-' : { ' ': 'Leertaste', Enter: 'Enter', Backspace: 'Rück', Delete: 'Entf', Home: 'Pos1', End: 'Ende', PageUp: 'Bild hoch', PageDown: 'Bild runter', Insert: 'Einfg',
+  ArrowUp: 'Pfeil hoch', ArrowDown: 'Pfeil runter', ArrowLeft: 'Pfeil links', ArrowRight: 'Pfeil rechts' }[k] ?? (k.length === 1 ? k.toUpperCase() : k));
+addEventListener('keyup', (e) => { if (isKey(e, 'watch')) hideWatch(); });
 addEventListener('blur', () => hideWatch());   // (the key let go elsewhere: no keyup here)
 addEventListener('pointerup', (e) => {
   if (down && notebook.open && !menuOpen()) { down = null; return; }   // (the Notizbuch open: no click through it)
-  if (down && !dragged && !renderer.xr.isPresenting && menuOpen()) { ray.setFromCamera(ndcOf(e), camera); menuClick(ray); down = null; return; }   // (the start's menu: its lines only)
+  if (down && !dragged && !renderer.xr.isPresenting && menuOpen()) { ray.setFromCamera(ndcOf(e), camera); if (DESK.was) { const r = crtRay(ray); if (r) menuClick(r); } else menuClick(ray); down = null; return; }   // (the start's menu: its lines only)
   if (down && !dragged && !renderer.xr.isPresenting && talk.mesh.visible) { ray.setFromCamera(ndcOf(e), camera); talkClick(ray); down = null; return; }   // (talking: its choices only)
   // (in the lift -- the Erlebniswelt's too -- its panel first: a walker outside its open door not clicked through it)
   if (down && !dragged && !renderer.xr.isPresenting && inLift) { ray.setFromCamera(ndcOf(e), camera); liftClick(ray); down = null; return; }
@@ -5076,6 +5099,7 @@ function updateCursor() {
   // (over a walker: the original's speech bubble, LABER -- its point at 7/14)
   ray.setFromCamera(hover, camera);
   if (watchOn()) { const on = watchButtonAt(ray); drawWatchButton(on); renderer.domElement.style.cursor = on ? 'pointer' : ''; return; }   // (the watch's button lit, pointed at)
+  if (menuOpen() && DESK.was) { const r = crtRay(ray); renderer.domElement.style.cursor = r && menuHover(r) ? 'pointer' : ''; if (!r && menu.hover !== -1) { menu.hover = -1; drawMenu(); } return; }   // (?desk: through the screen)
   if (menuOpen()) { renderer.domElement.style.cursor = menuHover(ray) ? 'pointer' : ''; return; }
   if (talk.mesh.visible) { talk.hover(ray); renderer.domElement.style.cursor = talk.rowAt(ray) >= 0 ? 'pointer' : ''; return; }
   // (the game room's back wall: no cursor of ours -- the game's own pointer, drawn where the ray is: vr/gameroom.js)
@@ -5122,6 +5146,8 @@ function onKey(e) {
   if (inRoom?.games && !menuOpen() && gameRoom?.key(e)) return;   // (the game room: its keys, and a running game's all its own)
   // (the Notizbuch open: every key its own, ESC closing it -- its text then the game's, as the original wrote its file)
   if (notebook.open) { e.preventDefault(); if (notebook.key(e) === 'close') notes = notebook.hide(); return; }
+  if (menuOpen() && menu.page === 'keys' && menu.rebind) { e.preventDefault(); if (e.key === 'Delete') setPadBind(menu.rebind, null); menu.rebind = null; drawMenu(); return; }   // (Tastenbelegung, a controller input waited for: Entf empties the slot, any other key gives up)
+  if (e.key === 'Escape' && menuOpen() && menu.page === 'keys') { showOptions(menu.optionsFrom ?? 'start'); return; }
   // (Escape: the menu in the game, again to close it -- the user's; the start's stays till you choose)
   if (e.key === 'Escape') { if (menuOpen()) { if (menu.page === 'achievements' || menu.page === 'options') showMenu(menu.from); else if (menu.page === 'wipe') showMenu('options', menu.optionsFrom ?? 'start'); else if (menu.page === 'error') showMenu(menu.errorFrom ?? 'start'); else if (menu.page === 'leave') showMenu('game'); else if (menu.page === 'game') closeMenu(); } else if (!introJob || introJob.t0) openMenu('game'); return; }   // (the intro begun too -- not the start's menu's sea)
   if (menuOpen() && menu.page === 'achievements' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { scrollAchievements(e.key === 'ArrowUp' ? -0.5 : 0.5); return; }
@@ -5146,7 +5172,7 @@ function onKey(e) {
   if (watchOn()) return;   // (the watch shown: Z held -- nothing else meanwhile)
   // (N: the Notizbuch -- wherever the game takes keys, as the original's 026E:0975 / 05FD:0B64: not where the room has
   // them (above), nor in the intro, a spell, a door or a fade)
-  if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !introJob && !BODY.busy && !BODY.finale && !endCard && !(inRoom && inRoom.state !== 'in') && !doorBusy()) {
+  if (isKey(e, 'notebook') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !introJob && !BODY.busy && !BODY.finale && !endCard && !(inRoom && inRoom.state !== 'in') && !doorBusy()) {
     e.preventDefault(); notebook.show(notesNow(), camera); return;
   }
   // (in the lift, the Telefonbuch's keypad up (`elo1` 1): digits, Backspace and Enter as clicks on its keys -- 0..9,
@@ -5168,7 +5194,7 @@ function onKey(e) {
   // (in the lift: Page Up, Page Down, Enter its script's -- liftKey)
   const liftKeyOf = { PageUp: 'ekc:i', PageDown: 'ekc:q', Enter: '\r' }[e.key];
   if (inLift && liftKeyOf && !talk.mesh.visible && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); if (!e.repeat || e.key !== 'Enter') liftKey(liftKeyOf); return; }
-  if ((e.key === 'z' || e.key === 'Z') && !e.repeat && !introJob && !e.ctrlKey) { showWatch(); return; }
+  if (isKey(e, 'watch') && !e.repeat && !introJob && !e.ctrlKey) { showWatch(); return; }
   // (the page's own tools behind Ctrl -- the plain keys the game's and moving's (the user's); not N, T, W: Ctrl with
   // those the browser's, a new window, a tab, the tab closed)
   if (e.ctrlKey && !e.altKey && !e.metaKey) {
@@ -5183,24 +5209,24 @@ function onKey(e) {
     return;
   }
   // (in the lift: W at its doors as a click on them -- the card still in it: liftDoorSay, the user's)
-  if (inLift && (e.key === 'w' || e.key === 'ArrowUp')) {
+  if (inLift && isKey(e, 'forward')) {
     liftDoorSay(new THREE.Raycaster(camera.getWorldPosition(new THREE.Vector3()), camera.getWorldDirection(new THREE.Vector3())));
     return;
   }
   // (in the Erlebniswelt: from place to place on its landing -- atriumStep)
-  if (inRoom?.view?.userData.atrium && 'wasd'.includes(e.key) && e.key.length === 1) {
+  if (inRoom?.view?.userData.atrium && ['forward', 'back', 'left', 'right'].some((a) => isKey(e, a))) {
     if (atriumBusy()) return;
-    const t = atriumStep(e.key === 'w' ? 1 : e.key === 's' ? -1 : 0, e.key === 'd' ? 1 : e.key === 'a' ? -1 : 0);
+    const t = atriumStep(isKey(e, 'forward') ? 1 : isKey(e, 'back') ? -1 : 0, isKey(e, 'right') ? 1 : isKey(e, 'left') ? -1 : 0);
     if (t) atriumGo(t);
     return;
   }
-  if (e.key === 'w' || e.key === 'ArrowUp') { const st = stairAhead(); if (st) takeStairs(st); else step(ahead()); }
-  else if (e.key === 's' || e.key === 'ArrowDown') step(behind());
-  else if (e.key === 'a') step(beside(-1));
-  else if (e.key === 'd') step(beside(1));
-  else if (e.key === 'q' || e.key === 'ArrowLeft') snapTurn(45);
-  else if (e.key === 'e' || e.key === 'ArrowRight') snapTurn(-45);
-  else if (e.key === 'r') { yaw = 0; pitch = 0; camera.rotation.set(0, 0, 0); }
+  if (isKey(e, 'forward')) { const st = stairAhead(); if (st) takeStairs(st); else step(ahead()); }
+  else if (isKey(e, 'back')) step(behind());
+  else if (isKey(e, 'left')) step(beside(-1));
+  else if (isKey(e, 'right')) step(beside(1));
+  else if (isKey(e, 'turnLeft')) snapTurn(45);
+  else if (isKey(e, 'turnRight')) snapTurn(-45);
+  else if (isKey(e, 'reset') && !renderer.xr.isPresenting) { yaw = 0; pitch = 0; camera.rotation.set(0, 0, 0, 'YXZ'); camera.position.set(0, EYE, 0); }   // (the view straight, the free camera back on you)
 }
 addEventListener('keydown', onKey);
 // (the game room: Escape VR's -- the menu, as anywhere -- not the game's (a job given up only by leaving: its door
@@ -5227,7 +5253,7 @@ for (let i = 0; i < 2; i++) {
   const ctl = renderer.xr.getController(i);
   const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
     new THREE.LineBasicMaterial({ color: 0xf2d16b }));
-  line.scale.z = 8;
+  line.scale.z = 8; line.layers.set(HUD_LAYER);   // (seen at the desk too: renderDesk)
   ctl.add(line);
   ctl.addEventListener('selectstart', () => { lastHand = i; if (BODY.busy) return; if (inRoom?.games && inRoom.state === 'in' && !menuOpen()) { aimController(ctl); ctl.userData.game = Boolean(gameRoom?.down(ray)); } });
   // (the grip the right button on the game room's screen: the Schatten's turn)
@@ -5236,8 +5262,10 @@ for (let i = 0; i < 2; i++) {
   ctl.addEventListener('selectend', () => {
     if (endCard && endCardAgain) { endCardAgain(); return; }   // (the end card: a trigger as a click -- gameEnd)
     if (BODY.busy && !menuOpen()) return;   // (a spell: nothing -- spellBlocks)
+    if (vkb?.visible) { aimController(ctl); if (vkb.on(ray)) { const k = vkb.press(ray); if (k) keyFromPad(k); return; } }   // (the keyboard: its key -- a click on it never through to what is behind)
     if (ctl.userData.game) { ctl.userData.game = false; aimController(ctl); gameRoom?.up(ray); return; }   // (the game room's screen: the game's)
-    if (menuOpen()) { aimController(ctl); menuClick(ray); return; }   // (the start's menu)
+    if (DESK.was && introJob?.t0 && !menuOpen()) { if (!introJob.turn && performance.now() / 1000 - introJob.t0 > 1) turnIntro(); return; }   // (the desk's intro: a trigger as a click -- the turn)
+    if (menuOpen()) { aimController(ctl); if (DESK.was) { const r = crtRay(ray); if (r) menuClick(r); return; } menuClick(ray); return; }   // (the start's menu -- at the desk through its screen)
     if (notebook.open) return;   // (the Notizbuch: its keys only)
     if (talk.mesh.visible) { aimController(ctl); talkClick(ray); return; }   // (talking: its choices only)
     if (inLift) { aimController(ctl); liftClick(ray); return; }   // (in the lift -- the Erlebniswelt's too -- its panel first: not a walker outside)
@@ -5914,8 +5942,9 @@ function tickIntro() {
     // (the title and the credits going on as they were -- across with the strafe, rolling -- while they fade: the user's)
     if ((now - J.turn.t0) < CREDITS.fade) { const pv = B.clone(); pv.x += 8 * (now - J.turn.t0); tickCredits(v, F, t, pv); }
     fadeCredits((now - J.turn.t0) / CREDITS.fade);
-    if (u >= 1) { endIntro(true); return true; }
+    if (u >= 1) { if (DESK.was) { deskOut(now); return true; } endIntro(true); return true; }   // (at the desk: to black first, then the hall -- deskOut)
   }
+  if (introCam() === crtCam) { crtCam.position.copy(v.localToWorld(p.clone())); crtCam.lookAt(v.localToWorld(p.clone().add(look))); return true; }   // (at the desk: the screen's camera, the head left alone)
   rig.updateMatrixWorld(true);
   camera.position.copy(rig.worldToLocal(v.localToWorld(p.clone())));
   camera.lookAt(v.localToWorld(p.clone().add(look)));
@@ -5935,7 +5964,7 @@ function bandPlane(src, w, h) {
  *  screen as wide as the view `CREDITS.dist` m out, its middle row (100) where the camera looks (a little down). */
 function onBand(m, v, F, p, x0, x1, y0, y1) {
   if (m.parent !== v) v.add(m);
-  const D = CREDITS.size, tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * camera.aspect, px = (2 * D * tanH) / 320;
+  const V = introCam(), D = CREDITS.size, tanH = Math.tan(THREE.MathUtils.degToRad(V.fov) / 2) * V.aspect, px = (2 * D * tanH) / 320;   // (the screen's camera at the desk)
   m.scale.setScalar(px);
   m.position.set(p.x + ((x0 + x1) / 2 - 160) * px, p.y - 0.08 * D + (100 - ((y0 + y1) / 2 + 32)) * px * 1.2, p.z - CREDITS.dist);
   m.material.opacity = 1;
@@ -5972,6 +6001,7 @@ function endIntro(landed = false) {   // (landed: at its end, in the hall -- not
   if (inRoom?.view?.userData.hall) inRoom.view.userData.hall.visible = true;
   skyFromClock();   // (the game's own clock's again: its 12:30 at a new game, init.par's)
   camera.position.set(0, EYE, 0); yaw = 0; pitch = 0; camera.rotation.set(0, 0, 0, 'YXZ');   // (you, on your place, looking south)
+  if (renderer.xr.isPresenting) Object.assign(XR_ALIGN, { want: { at: rig.localToWorld(new THREE.Vector3(0, EYE, 0)), dir: new THREE.Vector3(0, 0, -1).applyQuaternion(rig.quaternion) }, frames: 0 });   // (in a headset: your head there -- alignHead)
 }
 // (the menu -- the user's: at the start (/vr/ opened bare) over the sea at night, before the intro; in the game Escape
 // brings it back. Bright on the dark, in the game's font, on a panel 2.5 m before you. New game the intro (the original's
@@ -6344,7 +6374,7 @@ function stepNotice(t) {
   }
   return true;
 }
-const menuW = () => (menu?.page === 'options' ? OPT.w : menu?.page === 'achievements' ? ACH.wide : MENU.w);   // (a page's width: Optionen twice the rest's, Erfolge a fifth more)
+const menuW = () => (menu?.page === 'options' || menu?.page === 'keys' ? OPT.w : menu?.page === 'achievements' ? ACH.wide : MENU.w);   // (a page's width: Optionen twice the rest's, Erfolge a fifth more)
 /** The game's menu's height in its pixels: other pages sized as it is, their letters as large (sizeMenu's `by`). */
 function gameMenuH() { const G = menuPage('game'); return MENU.pad + 4 + G.items.length * G.step - (G.step - 16) + MENU.pad; }
 /** The menu's canvas and plane for a page `h` pixels high, scaled as one `by` high would be (MENU.m wide, at most
@@ -6376,6 +6406,43 @@ function showAchievements(from) {
 }
 // (Optionen: the music's volume and the effects', each a bar -- clicked where it is set -- with - and + beside it, ten
 // a step; Zurück or Escape back to the menu it came from -- the user's: two volumes, not the one slider at the bottom)
+const KEYS_COL = { pad: 20, name: 24, keys: 178, pw: 96 };   // (the page's columns: the action, its keys, its controller slot)
+/** The Tastenbelegung's rows: the actions with keys, and the menu (Escape, fixed) -- each its controller slot. */
+const PAD_ROWS = [...KEY_ACTIONS, ['menu', 'Menü', ['Escape', null]]];
+function showKeys(from) {
+  const rows = PAD_ROWS.length, top = 42, step = 18, by = top + rows * step + 50, h = by + 16 + MENU.pad + 4;
+  const buttons = PAD_ROWS.map(([a], k) => ({ slot: a, x: OPT.w - KEYS_COL.pad - KEYS_COL.pw, y: top + k * step, w: KEYS_COL.pw,
+    act: () => { if (menu.rebind === a) { setPadBind(a, null); menu.rebind = null; } else { menu.rebind = a; PAD.armed = false; } drawMenu(); } }));   // (clicked again while waiting: emptied)
+  buttons.push({ label: 'Standard', x: OPT.w / 2 - 6 - 70, y: by, w: 70, act: () => { for (const k of Object.keys(PAD_BIND)) PAD_BIND[k] = PAD_DEFAULT[k] ?? null; savePadBind(); menu.rebind = null; drawMenu(); } });
+  buttons.push({ label: 'Zurück', x: OPT.w / 2 + 6, y: by, w: 70, act: () => showOptions(menu.optionsFrom ?? 'start') });
+  Object.assign(menu, { page: 'keys', optionsFrom: from, items: [], h, hover: -1, buttons, top: 0, step: 1, rebind: null, keysTop: top, keysStep: step });
+  sizeMenu(h, MENU.high, gameMenuH());
+  menu.mesh.visible = true;
+  drawMenu();
+}
+function drawKeys(g) {
+  const font = scenes.font, white = talk.sheets.white, yellow = talk.sheets.yellow ?? white;
+  const text = (t, x, y, sheet = white) => { if (font && sheet) drawText(g, font, sheet, t, x, y); else { g.fillStyle = '#fff'; g.font = '8px sans-serif'; g.textBaseline = 'top'; g.fillText(t, x, y); } };
+  const width = (t) => (font ? widthOf(font, t) : t.length * 5);
+  const mid = (t, y, sheet) => text(t, Math.round(OPT.w / 2 - width(t) / 2), y, sheet);
+  g.globalAlpha = 1; g.fillStyle = 'rgb(10, 22, 66)'; g.fillRect(2, 2, OPT.w - 4, menu.h - 4);
+  g.strokeStyle = MENU.frame; g.lineWidth = 1; g.strokeRect(2.5, 2.5, OPT.w - 5, menu.h - 5);
+  mid('Tastenbelegung', 10, yellow);
+  const T = menu.keysTop, S = menu.keysStep, KX = KEYS_COL.keys;
+  text('Tastatur', KX, T - 14, yellow); text('Controller', OPT.w - KEYS_COL.pad - KEYS_COL.pw, T - 14, yellow);
+  PAD_ROWS.forEach(([, name, keys], k) => { text(name, KEYS_COL.name, T + k * S); text(keys.filter(Boolean).map(keyLabel).join(' / '), KX, T + k * S); });
+  const y0 = T + PAD_ROWS.length * S + 6;
+  mid(menu.rebind ? 'Controller-Taste drücken (nochmal anklicken: leeren)' : 'Ein Feld anklicken, dann die Controller-Taste drücken.', y0, menu.rebind ? yellow : white);
+  mid(`Controller: ${padProfiles()}`, y0 + 12);
+  mid(`Zuletzt gedrückt: ${PAD.last ?? '-'}`, y0 + 24);
+  menu.buttons.forEach((b, k) => {
+    const waiting = b.slot && menu.rebind === b.slot, lit = k === menu.hover || waiting;
+    if (lit) { g.fillStyle = 'rgba(255, 255, 255, 0.16)'; g.fillRect(b.x, b.y - 4, b.w, 17); }
+    g.strokeStyle = MENU.frame; g.lineWidth = lit ? 2 : 1; g.strokeRect(b.x + 0.5, b.y - 3.5, b.w - 1, 16);
+    const t = b.slot ? (waiting ? '...' : padLabel(PAD_BIND[b.slot])) : b.label;
+    text(t, Math.round(b.x + b.w / 2 - width(t) / 2), b.y, waiting ? yellow : white);
+  });
+}
 const OPT = { rows: [['music', 'Musik'], ['fx', 'Effekte']], top: 30, step: 34, bar: { x: 60, w: 96, h: 9 }, btn: 16, w: MENU.w * 2 };   // (w: its page twice the menu's, the user's)
 const optBar = () => ({ ...OPT.bar, x: OPT.bar.x + (OPT.w - MENU.w) / 2 });   // (the volumes' bars in its middle)
 XR.changed = () => { if (menu?.page === 'options') drawMenu(); };
@@ -6485,7 +6552,7 @@ function optLayout() {
   const vy = OPT.top + OPT.rows.length * OPT.step, font = scenes.font;
   const vw = Math.max(...['An', 'Aus', ...Object.values(KEEP_FACING.names), ...Object.values(SNACKBAR.names)].map((t) => (font ? widthOf(font, t) : t.length * 5))) + 14;
   const snack = vy + 44 + 30, last = snack + 20 * 3;   // (Snackbar, Schlafen, Treppen, Schalter: 20 apart)
-  return { vy, left: 30, x: OPT.w - 30 - vw, vw, missed: vy + 22, facing: vy + 44, snack, sleep: snack + 20, stairs: snack + 40, switches: last, wipe: last + 20 + 14, back: last + 20 + 36 };
+  return { vy, left: 30, x: OPT.w - 30 - vw, vw, missed: vy + 22, facing: vy + 44, snack, sleep: snack + 20, stairs: snack + 40, switches: last, keys: last + 20 + 14, wipe: last + 20 + 36, back: last + 20 + 58 };
 }
 function showOptions(from) {
   if (!menu) showMenu(from);
@@ -6506,6 +6573,7 @@ function showOptions(from) {
     [TREPPEN, L.stairs, 'Keine Einbahntreppen in E16 und E17.'], [SCHALTER, L.switches, 'Vereinfachte Schalterrätsel gegen Ende des Spiels.']])
     buttons.push({ label: '', toggle: () => o.names[o.way], lit: () => o.way === 'locker', tip: () => (o.way === 'locker' ? tip : null), x: L.x, y, w: L.vw, act: () => { o.next(); drawMenu(); } });
   // (everything the page keeps in the browser -- asked first in a game: the 'wipe' page; as wide as the menu's buttons)
+  buttons.push({ label: 'Tastenbelegung', x: (OPT.w - MENU.w) / 2 + MENU.bx, y: L.keys, w: MENU.w - 2 * MENU.bx, act: () => showKeys(menu.from) });   // (the keys' own page -- showKeys)
   buttons.push({ label: 'Browserdaten löschen', x: (OPT.w - MENU.w) / 2 + MENU.bx, y: L.wipe, w: MENU.w - 2 * MENU.bx, act: () => { const back = menu.from; if (back !== 'game') { wipeBrowserData(); return; } showMenu('wipe'); menu.optionsFrom = back; } });
   buttons.push({ label: 'Zurück', x: (OPT.w - 60) / 2, y: L.back, w: 60, act: () => showMenu(menu.from) });
   Object.assign(menu, { page: 'options', from: from === 'options' ? 'start' : from, items: [], h, hover: -1, buttons, top: 0, step: 1 });
@@ -6623,6 +6691,7 @@ function drawMenu() {
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height); g.imageSmoothingEnabled = false; g.setTransform(S, 0, 0, S, 0, 0);
   if (menu.page === 'achievements') { drawAchievements(g); g.globalAlpha = 1; menu.mesh.material.map.needsUpdate = true; return; }
   if (menu.page === 'options') { drawOptions(g); g.globalAlpha = 1; menu.mesh.material.map.needsUpdate = true; return; }
+  if (menu.page === 'keys') { drawKeys(g); g.globalAlpha = 1; menu.mesh.material.map.needsUpdate = true; return; }
   // (its question: on the dark blue, as the buttons in the game, each line in the middle)
   if (menu.titleLines?.length) {
     const L = menu.titleLines, y0 = MENU.pad;
@@ -6652,17 +6721,187 @@ function drawMenu() {
 function menuOpen() { return Boolean(menu?.mesh.visible); }
 function openMenu(page = 'start') { showMenu(page); menu.mesh.visible = true; }
 function closeMenu() { if (menu) menu.mesh.visible = false; }
+// (the desk -- the user's, 2026-12-31: in a headset the start happens at a desk in the dark, an old CRT on it showing the
+// night sea and the start's menu, then the intro, from a camera of its own (crtCam) -- the head can't be moved, so the
+// intro's camera can't be yours. At its end, to black, and you stand in the hall. Up whenever the intro's job is on in a
+// headset (the menu before it too): entering or leaving the headset mid-way moves it onto the screen or back
+// (viewMode). vr/desk.js)
+const crtCam = new THREE.PerspectiveCamera(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(90) / 2) / (4 / 3)) * 180 / Math.PI, 4 / 3, 0.0625, 250);   // (90 degrees across: the desktop's 107 too wide for a 4:3 tube)
+crtCam.layers.enable(OVER); scene.add(crtCam);   // (the menu on it -- OVER; in the scene: what hangs on it drawn)
+const DESK = { d: null, was: false, fadeIn: null, last: performance.now() };
+// (?desk: the desk on the desktop too -- the user's, 2026-12-31: to try it without a headset; the mouse as the
+// controller's ray, a drag to look round)
+const DESK_TRY = new URLSearchParams(location.search).has('desk');
+const deskOn = () => (renderer.xr.isPresenting || DESK_TRY) && Boolean(introJob) && !XR_ALIGN.want;
+/** The camera the intro moves: the screen's at the desk, else yours. */
+const introCam = () => (DESK.was ? crtCam : camera);
+/** What shows the game now -- the switch every mode-dependent part asks (the user's: one place, not each its own):
+ *  'screen' the desktop, 'vr' a headset in the world, 'desk' a headset at the desk. */
+const viewMode = () => (DESK.was ? 'desk' : renderer.xr.isPresenting ? 'vr' : 'screen');
+const fadeBall = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12), new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.BackSide, transparent: true, opacity: 0, depthTest: false, depthWrite: false, fog: false }));
+fadeBall.renderOrder = 1e9 + 5; fadeBall.layers.set(HUD_LAYER); fadeBall.visible = false; camera.add(fadeBall);   // (the headset's own black: the desk's end)
+const fadeTo = (k) => { fadeBall.visible = k > 0; fadeBall.material.opacity = Math.min(1, Math.max(0, k)); };
+const crtRaycaster = new THREE.Raycaster(); crtRaycaster.layers.enable(OVER);
+/** A ray on the desk's screen as the screen's camera's own (its menu clicked through the glass); null off it. */
+function crtRay(r) { const uv = DESK.d?.uvOf(r); if (!uv) return null; crtRaycaster.setFromCamera({ x: uv.u * 2 - 1, y: uv.v * 2 - 1 }, crtCam); return crtRaycaster; }
+/** The intro's end at the desk: to black over 0.4 s, then the hall (endIntro, alignHead) and back from black. */
+function deskOut(now) {
+  const J = introJob; J.out ??= now;
+  const k = (now - J.out) / 0.4; fadeTo(k);
+  if (k >= 1) { endIntro(true); DESK.fadeIn = performance.now() / 1000 + 0.1; }
+}
+function holdDesk() {
+  const now = performance.now(), dt = Math.min(0.1, (now - DESK.last) / 1000); DESK.last = now;
+  const on = deskOn();
+  if (on && !DESK.was) {
+    const d = DESK.d ??= (() => { const d = makeDesk(); rig.add(d.group); return d; })();
+    const f = camera.getWorldDirection(new THREE.Vector3()); rig.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
+    if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize();
+    d.place(camera.position, f); d.group.visible = true; d.on = true;
+    if (!renderer.xr.isPresenting) {   // (?desk on the desktop: looking at the screen -- a head would look down at it itself)
+      d.group.updateMatrixWorld(true); camera.rotation.order = 'YXZ'; camera.lookAt(d.screen.getWorldPosition(new THREE.Vector3()));
+      yaw = camera.rotation.y; pitch = camera.rotation.x;
+    }
+  } else if (!on && DESK.was) { DESK.d.group.visible = false; DESK.d.on = false; }
+  DESK.was = on;
+  DESK.d?.tick(dt);
+  if (on && renderer.xr.isPresenting && menuOpen() && pointers[lastHand]) { aimController(pointers[lastHand]); const r = crtRay(ray); if (r) menuHover(r); else if (menu.hover !== -1) { menu.hover = -1; drawMenu(); } }
+  if (DESK.fadeIn !== null) { const k = 1 - (now / 1000 - DESK.fadeIn) / 0.4; fadeTo(k); if (k <= 0) DESK.fadeIn = null; }
+}
+/** The frame at the desk: the screen's picture (the world from crtCam, as a desktop sees it -- WebXR off for it), then
+ *  the headset's view of the desk alone on black. */
+const DESK_BLACK = new THREE.Color(0x000000);
+function renderDesk() {
+  const d = DESK.d, xrOn = renderer.xr.enabled, rt = renderer.getRenderTarget();
+  crtCam.add(veil);   // (a script's fade on the screen, not over the desk)
+  renderer.xr.enabled = false; renderer.setRenderTarget(d.target); renderer.render(scene, crtCam); renderer.setRenderTarget(rt); renderer.xr.enabled = xrOn;
+  camera.add(veil);
+  const mask = camera.layers.mask, bg = scene.background, fog = scene.fog;
+  camera.layers.set(DESK_LAYER); camera.layers.enable(HUD_LAYER); scene.background = DESK_BLACK; scene.fog = null;
+  renderer.render(scene, camera);
+  camera.layers.mask = mask; scene.background = bg; scene.fog = fog;
+}
+// (the keyboard to point at, in a headset only -- the user's, 2026-12-31: where the game takes typed keys -- a
+// conversation asking a line, a room owning the keyboard (the organ, the music shop), the Notizbuch -- put low before you
+// as it appears, tilted toward you like a desk's, out of the way of what you look at; its keys sent as a real keyboard's
+// through onKey: vr/vkeyboard.js)
+let vkb = null;
+const keyboard = () => vkb ??= (() => { const k = makeKeyboard({ font: talk.font ?? scenes.font, sheet: talk.sheets.white }); rig.add(k.mesh); return k; })();
+const keyboardWants = () => (!renderer.xr.isPresenting || menuOpen() || XR_ALIGN.want ? null
+  : notebook.open ? 'notebook'
+  : talk.mesh.visible && talk.asking ? 'talk'
+  : inRoom && inRoom.state === 'in' && roomRun?.keysOwn && !talk.mesh.visible ? 'room' : null);
+function holdKeyboard() {
+  const mode = keyboardWants();
+  if (!mode) { if (vkb?.visible) vkb.hide(); return; }
+  const k = keyboard(), was = k.visible;
+  k.show(mode);
+  if (!was) {   // (placed as it appears: half a metre before you the way you look, 55 cm under the eye, its face to you)
+    const f = camera.getWorldDirection(new THREE.Vector3()); rig.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
+    if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize();
+    k.mesh.position.copy(camera.position).addScaledVector(f, 0.5); k.mesh.position.y -= 0.55;
+    k.mesh.rotation.set(-0.8, Math.atan2(-f.x, -f.z), 0, 'YXZ');
+  }
+  if (pointers[lastHand]) { aimController(pointers[lastHand]); k.hover(ray); }
+}
+// (the controllers' and a gamepad's buttons -- the user's, 2026-12-31: as the actions' keys, through onKey, so they
+// count wherever the keys do. A headset's controllers: one input an action, assigned on the Tastenbelegung (PAD_BIND,
+// kept in the browser) -- an input `<hand>-b<i>` a button (xr-standard: 0 the trigger -- the pointer's click, never
+// assigned -- 1 the grip, 3 the stick pressed, 4 A / X, 5 B / Y), `<hand>-<up|down|left|right>` the stick pushed that
+// way (axes 2, 3; a controller with two axes only, 0, 1), `<hand>-pad-<way>` a touchpad's (axes 0, 1 beside a stick).
+// A stick a button past 0.6, let go under 0.3. Its defaults: the left stick the steps, the right one's sideways the
+// turns, pressed the reset; B the menu, Y the Notizbuch, X the watch while held. A gamepad (the standard mapping, off a
+// headset): fixed -- the D-pad the steps, LB / RB the turns, the right stick pressed the reset, Start the menu, Back the
+// Notizbuch, Y the watch)
+const PAD = { was: new Map(), on: new Map(), armed: false, last: null, profiles: '' };
+const PAD_DEFAULT = { forward: 'l-up', back: 'l-down', left: 'l-left', right: 'l-right', turnLeft: 'r-left', turnRight: 'r-right', reset: 'r-b3', notebook: 'l-b5', watch: 'l-b4', menu: 'r-b5' };
+const PAD_BIND = (() => {
+  const b = { ...PAD_DEFAULT };
+  try { const kept = JSON.parse(localStorage.getItem('vr-pad') || '{}'); for (const k of Object.keys(b)) if (k in kept) b[k] = typeof kept[k] === 'string' && kept[k] ? kept[k] : null; } catch { /* (private mode, or none) */ }
+  return b;
+})();
+const savePadBind = () => { try { localStorage.setItem('vr-pad', JSON.stringify(PAD_BIND)); } catch { /* (private mode) */ } };
+/** Action `a`'s controller input set (null: none) -- an action that had it given `a`'s old one. */
+function setPadBind(a, id) {
+  if (id) for (const o of Object.keys(PAD_BIND)) if (o !== a && PAD_BIND[o] === id) PAD_BIND[o] = PAD_BIND[a];
+  PAD_BIND[a] = id; savePadBind();
+}
+const PAD_WAY = { up: 'hoch', down: 'runter', left: 'links', right: 'rechts' };
+/** An input's name on the page: the hand, the button's name by xr-standard and its number -- what to report. */
+function padLabel(id) {
+  if (!id) return '-';
+  const m = /^([lrn])-(?:b(\d+)|(pad-)?(up|down|left|right))$/.exec(id); if (!m) return id;
+  const H = { l: 'L', r: 'R', n: '' }[m[1]];
+  if (m[4]) return `${H} ${m[3] ? 'Pad' : 'Stick'} ${PAD_WAY[m[4]]}`.trim();
+  const i = Number(m[2]), name = [null, 'Griff', 'Touchpad', 'Stick'][i] ?? (i === 4 ? (m[1] === 'l' ? 'X' : 'A') : i === 5 ? (m[1] === 'l' ? 'Y' : 'B') : 'Taste');
+  return `${H} ${name} (${i})`.trim();
+}
+/** The headset's controllers' profiles (WebXR's names, the most specific first), else a gamepad's id. */
+function padProfiles() {
+  if (PAD.profiles) return PAD.profiles;
+  const gp = [...(navigator.getGamepads?.() ?? [])].find(Boolean);
+  return gp ? gp.id.slice(0, 48) : 'keiner gefunden';
+}
+function padAction(action, down) {
+  if (action === 'watch') { if (down) onKey({ key: '', action, target: null, ctrlKey: false, altKey: false, metaKey: false, repeat: false, preventDefault() {} }); else hideWatch(); return; }
+  if (!down) return;
+  if (action === 'reset' && renderer.xr.isPresenting) { faceToward(new THREE.Vector3(0, 0, -1).applyQuaternion(rig.quaternion)); return; }   // (in a headset: you turned to face the way the rig does)
+  onKey({ key: action === 'menu' ? 'Escape' : '', action: action === 'menu' ? null : action, target: null, ctrlKey: false, altKey: false, metaKey: false, repeat: false, preventDefault() {} });
+}
+const GAMEPAD_MAP = [[12, 'forward'], [13, 'back'], [14, 'left'], [15, 'right'], [4, 'turnLeft'], [5, 'turnRight'], [11, 'reset'], [9, 'menu'], [8, 'notebook'], [3, 'watch']];
+/** The headset's controllers' inputs now: id -> held (sticks with their give, PAD.on the last frame's). */
+function xrInputs() {
+  const on = new Map(), profiles = [];
+  for (const src of renderer.xr.getSession()?.inputSources ?? []) {
+    const gp = src.gamepad; if (!gp) continue;
+    const h = src.handedness === 'left' ? 'l' : src.handedness === 'right' ? 'r' : 'n';
+    profiles.push(`${h.toUpperCase()} ${src.profiles?.[0] ?? '?'}`);
+    gp.buttons.forEach((bt, i) => on.set(`${h}-b${i}`, Boolean(bt?.pressed)));
+    const ways = (pre, x, y) => { for (const [w, v] of [['up', -y], ['down', y], ['left', -x], ['right', x]]) { const id = `${h}-${pre}${w}`; on.set(id, PAD.on.get(id) ? v > 0.3 : v > 0.6); } };
+    if (gp.axes.length >= 4) { ways('', gp.axes[2] ?? 0, gp.axes[3] ?? 0); if (gp.axes[0] || gp.axes[1]) ways('pad-', gp.axes[0] ?? 0, gp.axes[1] ?? 0); }
+    else ways('', gp.axes[0] ?? 0, gp.axes[1] ?? 0);
+  }
+  const p = profiles.sort().join(', ');
+  if (p !== PAD.profiles) { PAD.profiles = p; if (menu?.page === 'keys' && menuOpen()) drawMenu(); }
+  return on;
+}
+function pollPads() {
+  const now = new Map();
+  const press = (id, on, action) => { now.set(id, on); const was = PAD.was.get(id) ?? false; if (on !== was) padAction(action, on); };
+  if (renderer.xr.isPresenting) {
+    const on = xrInputs(), fresh = [...on].filter(([id, v]) => v && !PAD.on.get(id)).map(([id]) => id);
+    PAD.on = on;
+    if (fresh.length) { PAD.last = padLabel(fresh[0]); if (menu?.page === 'keys' && menuOpen()) drawMenu(); }   // (what was pressed: the page says it -- to report)
+    // (a slot waiting: nothing held first -- the trigger's click that chose it let go -- then the first input pressed, the
+    // trigger not; meanwhile no action)
+    if (menuOpen() && menu.page === 'keys' && menu.rebind) {
+      if (![...on.values()].some(Boolean)) PAD.armed = true;
+      const id = PAD.armed && fresh.find((x) => !/-b0$/.test(x));
+      if (id) { setPadBind(menu.rebind, id); menu.rebind = null; drawMenu(); }
+      PAD.was = new Map(); return;
+    }
+    for (const [action, id] of Object.entries(PAD_BIND)) if (id) press(`x-${action}`, Boolean(on.get(id)), action);
+  } else {
+    for (const gp of navigator.getGamepads?.() ?? []) {
+      if (!gp || gp.mapping !== 'standard') continue;
+      for (const [i, action] of GAMEPAD_MAP) press(`g${gp.index}-${i}`, Boolean(gp.buttons[i]?.pressed), action);
+    }
+  }
+  PAD.was = now;
+}
+/** A key of the keyboard, as a real one's keydown. */
+const keyFromPad = (key) => onKey({ key, target: null, ctrlKey: false, altKey: false, metaKey: false, repeat: false, preventDefault() {}, stopPropagation() {} });
 // (where the menu stands: on the screen on the camera, as before; in a headset not on your head -- there every little
 // movement of it, a tilt too, carried it, and against the sea it turned (the user's, 2026-12-31) -- but put once, as it
 // opens (or a session starts or ends with it open), 2.5 m before you the way you look, level and upright, in the rig: a
 // snap turn or a step takes it along as it takes you)
-const MENU_AT = { open: false, xr: false };
+const MENU_AT = { open: false, mode: null };
 function holdMenu() {
-  const open = menuOpen(), xr = renderer.xr.isPresenting;
-  if (open && xr && XR_ALIGN.want) return;   // (a session's first frames: no pose yet -- placed once it is aligned, alignHead)
-  if (open && (!MENU_AT.open || xr !== MENU_AT.xr)) {
+  const open = menuOpen(), mode = viewMode(), xr = mode === 'vr';
+  if (open && renderer.xr.isPresenting && XR_ALIGN.want) return;   // (a session's first frames: no pose yet -- placed once it is aligned, alignHead)
+  if (open && (!MENU_AT.open || mode !== MENU_AT.mode)) {
     const m = menu.mesh;
-    if (!xr) { camera.add(m); m.position.set(0, -0.15, -2.5); m.rotation.set(0, 0, 0); }
+    if (!xr) { (mode === 'desk' ? crtCam : camera).add(m); m.position.set(0, mode === 'desk' ? -0.08 : -0.15, mode === 'desk' ? -1.45 : -2.5); m.rotation.set(0, 0, 0); }   // (on the tube nearer: its letters readable, its lines easy to point at)   // (at the desk on the screen's camera: in the picture)
     else {
       const f = camera.getWorldDirection(new THREE.Vector3()); rig.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
       if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize();
@@ -6670,7 +6909,11 @@ function holdMenu() {
       m.rotation.set(0, Math.atan2(-f.x, -f.z), 0);
     }
   }
-  Object.assign(MENU_AT, { open, xr });
+  // (at the desk: each page as far back as it needs to fit the tube -- the user's, 2026-12-31: Optionen ran off its top
+  // and bottom; 0.85 of the picture, its corners bent away by the glass's curve)
+  if (open && mode === 'desk') { const m = menu.mesh, tv = Math.tan(THREE.MathUtils.degToRad(crtCam.fov) / 2), th = tv * crtCam.aspect;
+    m.position.set(0, 0, -Math.max(1.45, m.scale.y / 2 / (tv * 0.85), m.scale.x / 2 / (th * 0.85))); }
+  Object.assign(MENU_AT, { open, mode });
 }
 /** The menu's line a ray points at (-1: none). */
 function menuAt(r) {
@@ -7005,6 +7248,9 @@ let walkedAt = performance.now();
 renderer.setAnimationLoop(() => {
   frameNo++;
   alignHead();
+  pollPads();                            // (the controllers' and gamepads' buttons as the actions' keys -- pollPads)
+  holdDesk();                            // (in a headset while the intro's job is on: the desk -- DESK)
+  holdKeyboard();                        // (in a headset where typing is wanted: the keyboard -- vkeyboard.js)
   holdMenu();                            // (the menu: on the camera on the screen, put before you in a headset -- MENU_AT)                           // (a headset's start or recentring: you where you were -- XR_ALIGN)
   stepVeil(performance.now());
   tickAchievements(performance.now());   // (a notice shown)
@@ -7111,7 +7357,7 @@ renderer.setAnimationLoop(() => {
   // (a script's fade: in the headset the veil, blended into its frame; on the desktop the post-processing's own pass,
   // and what stands over the dark (layer OVER) drawn after it -- veilTo)
   veilSafe();
-  const mode = veil.visible ? veil.userData.mode : null, post = !renderer.xr.isPresenting, scripted = mode === 'sub' || mode === 'min';
+  const mode = veil.visible ? veil.userData.mode : null, post = !renderer.xr.isPresenting && !DESK.was, scripted = mode === 'sub' || mode === 'min';
   veil.material.visible = !(post && scripted);
   const k = scripted ? veil.userData.k ?? 0 : 0;
   kitPost.fade.uniforms.fadeSub.value = post && mode === 'sub' ? k / 63 : 0;
@@ -7122,7 +7368,7 @@ renderer.setAnimationLoop(() => {
     camera.layers.enable(OVER);
     // (and the menu, whenever it is open: over any fade -- overVeil)
     if (scripted || menuOpen() || notebook.open) { camera.layers.set(OVER); const was = renderer.autoClear, bg = scene.background, fog = scene.fog; renderer.autoClear = false; scene.background = null; scene.fog = null; renderer.render(scene, camera); renderer.autoClear = was; scene.background = bg; scene.fog = fog; camera.layers.enable(0); }
-  } else renderer.render(scene, camera);
+  } else if (DESK.was) renderDesk(); else renderer.render(scene, camera);
 });
 
 // -- music ------------------------------------------------------------------------
@@ -7203,7 +7449,7 @@ globalThis.vr = {
   // (a ride, a load) keeps this too: trailer/replay.js; radians. The page's canvas, for its pointer events)
   get look() { return { yaw, pitch }; }, set hideMarks(v) { marksHidden = Boolean(v); }, set fogSegments(n) { KIT_FOG.far = n * 8.1; }, buildAll: () => rebuild(here, { ...poseOf(here) }, true), choices: { snackbar: SNACKBAR, schlafen: SCHLAFEN, treppen: TREPPEN, schalter: SCHALTER }, showOptions: (from = 'start') => showOptions(from), stairs3D: (x, y, d) => stairs3D(graph, graph.cells.get(`${x}/${y}`)?.doors[d]), floorPalette: (e) => { const id = paletteOf(e); usePalette(id); walkers?.setPalette(corr.palettes[id]); }, setLook: (y, p) => { yaw = y; pitch = Math.max(-1.3, Math.min(1.3, p)); camera.rotation.set(pitch, yaw, 0, 'YXZ'); }, get canvas() { return renderer.domElement; },
   get doors() { return doors; }, setOpen, get timing() { return timing; }, get stairTargets() { return stairs.map((t) => `${t.cell}/${t.d}:${t.dir > 0 ? 'up' : 'down'}`); }, renderer, baked, THREE, scene,
-  get room() { return inRoom; }, get tint() { return { on: roomShowsPic(), pct: TINT.pct, lin: ROOM_TINT.value.toArray(), st: game.get('st'), minute: game.get('minute') }; }, setClock: (h, m = 0) => { game.set('st', h); game.set('minute', m); }, corridorNightCheck, roomTalk: (res) => roomTalk(res), liftTalk: (t) => liftTalk(t), museumMachine: () => session.run(museumMachine), get world() { return world; }, playSteps, hospital: () => session.run(hospital), liftLeave, liftPress, probeLoad, poseOf: (k) => poseOf(k), get walkers() { return walkers; }, talk, get dialogues() { return dialogues; }, talkState, startTalk, talkAnswer, enterRoom, leaveRoom, roomClick, roomOutcome, wallObjectAt, get objectPicks() { return objectPicks; }, objectPicksInfo: () => objectPicks.map((g) => [g.userData.wallObject.cell, g.userData.wallObject.d, records[g.userData.wallObject.rec]?.name]), get roomRun() { return roomRun; }, get introJob() { return introJob; }, get job() { return job; }, viewSnapshot, snackEaten, liftPixels, openRoomDoor, enterLift, get gameRoom() { return gameRoom; }, setVolume, get menu() { return menu; }, openMenu, closeMenu, showMenu, drawMenu, scrollAchievements, loadSave, get achievements() { return ach; }, get notice() { return notice; }, startLoaded, talkSnapshot, enterSaved, get talkNow() { return talkNow; }, game, get inLift() { return inLift; }, get liftRun() { return liftRun; }, liftScreen, liftClick, openDoor, roomZone, erlebnisZone, atriumTarget, gameCursors, liftDoorAt, atriumClick, whereIs, get walkwayJob() { return walkwayJobs[0] ?? null; }, get veil() { return veil; }, erlebnisWayOf,
+  get room() { return inRoom; }, get tint() { return { on: roomShowsPic(), pct: TINT.pct, lin: ROOM_TINT.value.toArray(), st: game.get('st'), minute: game.get('minute') }; }, setClock: (h, m = 0) => { game.set('st', h); game.set('minute', m); }, corridorNightCheck, roomTalk: (res) => roomTalk(res), liftTalk: (t) => liftTalk(t), museumMachine: () => session.run(museumMachine), get world() { return world; }, playSteps, hospital: () => session.run(hospital), liftLeave, liftPress, probeLoad, poseOf: (k) => poseOf(k), get walkers() { return walkers; }, talk, get dialogues() { return dialogues; }, talkState, startTalk, talkAnswer, enterRoom, leaveRoom, roomClick, roomOutcome, wallObjectAt, get objectPicks() { return objectPicks; }, objectPicksInfo: () => objectPicks.map((g) => [g.userData.wallObject.cell, g.userData.wallObject.d, records[g.userData.wallObject.rec]?.name]), get roomRun() { return roomRun; }, get introJob() { return introJob; }, get keyboard() { return vkb; }, keyFromPad: (k) => keyFromPad(k), crtRay: (r) => crtRay(r), menuAt: (r) => menuAt(r), menuClick: (r) => menuClick(r), get viewMode() { return viewMode(); }, get job() { return job; }, viewSnapshot, snackEaten, liftPixels, openRoomDoor, enterLift, get gameRoom() { return gameRoom; }, setVolume, get menu() { return menu; }, openMenu, closeMenu, showMenu, drawMenu, scrollAchievements, loadSave, get achievements() { return ach; }, get notice() { return notice; }, startLoaded, talkSnapshot, enterSaved, get talkNow() { return talkNow; }, game, get inLift() { return inLift; }, get liftRun() { return liftRun; }, liftScreen, liftClick, openDoor, roomZone, erlebnisZone, atriumTarget, gameCursors, liftDoorAt, atriumClick, whereIs, get walkwayJob() { return walkwayJobs[0] ?? null; }, get veil() { return veil; }, erlebnisWayOf,
   playNote, chipFx, playTune, fadeTune, dizzy, get notes() { return { on: [...notesOn], running: chipSound.running, loaded: chipSound.loaded, tune: tuneNow }; },
   get stairs() { return stairs; }, get stairRooms() { return stairRooms; }, get terminalPicks() { return terminalPicks; }, get floorList() { return floorList; }, marker, arrow, takeStairs, stairsTo,
 };
