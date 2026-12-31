@@ -27,6 +27,11 @@
 import * as THREE from 'three';
 import { HANDS } from './hands.js';
 import { KINDS } from './objects.js';
+// (the eye of the camera a mesh is drawn for, from its matrix as three.js left it -- not getWorldPosition: in a headset
+// that camera is an eye's, without a parent, its world matrix the rig's offset already in; getWorldPosition makes it
+// again from its own position and drops the rig -- the whole view then drawn as if the rig stood at the origin: behind
+// the Pier's door on the Steam Frame, the user's friend, 2026-12-31)
+const eyeOf = (camera, out) => out.setFromMatrixPosition(camera.matrixWorld);
 import { EYE, PIC } from './simple.js';
 import { STARS } from './stars.js';
 // (the statues' meshes -- 3.6 MB of data, half of the page's code: loaded beside the rest, not before it -- a static
@@ -219,7 +224,7 @@ function fireTube(P2, R, yb, yt, pal, F) {
   const inv = new THREE.Matrix4(); const t0 = performance.now();
   fireMesh.onBeforeRender = (renderer, scene, camera) => {
     U.fTime.value = (performance.now() - t0) / 1000;
-    camera.getWorldPosition(U.fCam.value).applyMatrix4(inv.copy(fireMesh.matrixWorld).invert());
+    eyeOf(camera, U.fCam.value).applyMatrix4(inv.copy(fireMesh.matrixWorld).invert());
   };
   return [fireMesh, glassTube(P2, R, yb, yt, F.glass, 'fireGlass')];
 }
@@ -536,7 +541,7 @@ const seaMove = { at: 0, x: 0, z: 0, v: 0 }, seaEye = new THREE.Vector3();
 function trackSea(camera) {
   const now = performance.now(), dt = (now - seaMove.at) / 1000;
   if (!camera || dt < 0.03) return;   // (once a frame or so: the windows', the outlook's, the reflections' renders alike)
-  camera.getWorldPosition(seaEye);
+  eyeOf(camera, seaEye);
   const x = seaEye.x + OCEAN.seaShift.value.x, z = seaEye.z + OCEAN.seaShift.value.y;
   if (dt < 0.5) seaMove.v += (Math.hypot(x - seaMove.x, z - seaMove.z) / dt - seaMove.v) * Math.min(1, dt * 4);
   else seaMove.v = 0;
@@ -923,7 +928,7 @@ export function makeOutlook(radius, where, haze = null) {   // (haze: { col, sky
   m.material.uniforms = haze ? { ...OCEAN, aSky: haze.sky, aHazeCol: haze.col } : OCEAN; m.material.depthWrite = false; m.renderOrder = -1; m.frustumCulled = false;
   const o = new THREE.Vector3(); const n = new THREE.Vector3(); const eye = new THREE.Vector3();
   m.onBeforeRender = (renderer, scene, camera) => {
-    m.matrixWorld.makeTranslation(camera.getWorldPosition(eye));   // (three.js takes its model-view after this)
+    m.matrixWorld.makeTranslation(eyeOf(camera, eye));   // (three.js takes its model-view after this)
     const w = where(), now = performance.now();
     OCEAN.time.value = now / 1000; trackSea(camera);
     OCEAN.above.value = w.above ?? 10 + 5 * w.etage + 1.6;   // (as a window's: 10 m, 5 m a floor, the eye's height -- or as given)
@@ -4732,10 +4737,10 @@ function aquaSludge(P, fr, ys, bx, pal, S) {
   const t0 = performance.now();
   const inv = new THREE.Matrix4();
   mesh.onBeforeRender = (renderer, scene, camera) => {
-    { const m = camera.getWorldPosition(eye).distanceTo(mesh.getWorldPosition(where)) > SLUDGE_LOD ? mats.far : mats.near;
+    { const m = eyeOf(camera, eye).distanceTo(mesh.getWorldPosition(where)) > SLUDGE_LOD ? mats.far : mats.near;
       if (mesh.material !== m[0]) { mesh.material = m[0]; glow.material = m[1]; } }
     const t = (performance.now() - t0) / 1000; U.sTime.value = t;
-    camera.getWorldPosition(U.sCamObj.value).applyMatrix4(inv.copy(mesh.matrixWorld).invert());   // (the eye in its frame)
+    eyeOf(camera, U.sCamObj.value).applyMatrix4(inv.copy(mesh.matrixWorld).invert());   // (the eye in its frame)
     U.sObjFromClip.value.copy(inv).multiply(camera.matrixWorld).multiply(camera.projectionMatrixInverse);   // (the screen to it)
     renderer.getCurrentViewport(U.sViewport.value);
     bubbles.forEach((b, k) => {

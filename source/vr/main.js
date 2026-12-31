@@ -5261,7 +5261,26 @@ for (let i = 0; i < 2; i++) {
   rig.add(ctl);
   pointers.push(ctl);
 }
-renderer.xr.addEventListener('sessionstart', () => { camera.position.set(0, 0, 0); setLens(); });
+// (a headset's head where the screen's eye was, facing as it faced: the headset sets the camera inside the rig from its
+// floor space's origin -- a Quest's where you stood as the session began, SteamVR's the play area's middle, so on the
+// Steam Frame you stood metres off: behind the Pier's door, the pointers at your hands all the same -- the user's friend,
+// 2026-12-31. At the session's start, once the headset has a pose (two frames drawn), and after a recentring in the
+// headset's own menu (its space's `reset`): the rig turned (a reset: docs/vr-view.md) and moved, its height kept)
+const XR_ALIGN = { want: null, frames: 0 };
+const alignWanted = () => ({ at: camera.getWorldPosition(new THREE.Vector3()), dir: camera.getWorldDirection(new THREE.Vector3()) });
+function alignHead() {
+  const A = XR_ALIGN;
+  if (!A.want || !renderer.xr.isPresenting || ++A.frames < 3) return;
+  const { at, dir } = A.want; A.want = null;
+  faceToward(dir);
+  const head = headPos();
+  rig.position.x += at.x - head.x; rig.position.z += at.z - head.z;
+}
+renderer.xr.addEventListener('sessionstart', () => {
+  Object.assign(XR_ALIGN, { want: alignWanted(), frames: 0 });   // (the screen's eye: before the camera is the headset's)
+  renderer.xr.getReferenceSpace()?.addEventListener?.('reset', () => { if (!XR_ALIGN.want) Object.assign(XR_ALIGN, { want: alignWanted(), frames: 0 }); });   // (where you were before the recentring)
+  camera.position.set(0, 0, 0); setLens();
+});
 renderer.xr.addEventListener('sessionend', () => { camera.position.set(0, EYE, 0); setLens(); });
 
 // -- where a step would land: a translucent marker on the floor ---------------
@@ -6633,6 +6652,26 @@ function drawMenu() {
 function menuOpen() { return Boolean(menu?.mesh.visible); }
 function openMenu(page = 'start') { showMenu(page); menu.mesh.visible = true; }
 function closeMenu() { if (menu) menu.mesh.visible = false; }
+// (where the menu stands: on the screen on the camera, as before; in a headset not on your head -- there every little
+// movement of it, a tilt too, carried it, and against the sea it turned (the user's, 2026-12-31) -- but put once, as it
+// opens (or a session starts or ends with it open), 2.5 m before you the way you look, level and upright, in the rig: a
+// snap turn or a step takes it along as it takes you)
+const MENU_AT = { open: false, xr: false };
+function holdMenu() {
+  const open = menuOpen(), xr = renderer.xr.isPresenting;
+  if (open && xr && XR_ALIGN.want) return;   // (a session's first frames: no pose yet -- placed once it is aligned, alignHead)
+  if (open && (!MENU_AT.open || xr !== MENU_AT.xr)) {
+    const m = menu.mesh;
+    if (!xr) { camera.add(m); m.position.set(0, -0.15, -2.5); m.rotation.set(0, 0, 0); }
+    else {
+      const f = camera.getWorldDirection(new THREE.Vector3()); rig.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
+      if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize();
+      rig.add(m); m.position.copy(camera.position).addScaledVector(f, 2.5); m.position.y -= 0.15;
+      m.rotation.set(0, Math.atan2(-f.x, -f.z), 0);
+    }
+  }
+  Object.assign(MENU_AT, { open, xr });
+}
 /** The menu's line a ray points at (-1: none). */
 function menuAt(r) {
   if (!menuOpen()) return -1;
@@ -6965,6 +7004,8 @@ addEventListener('resize', () => {
 let walkedAt = performance.now();
 renderer.setAnimationLoop(() => {
   frameNo++;
+  alignHead();
+  holdMenu();                            // (the menu: on the camera on the screen, put before you in a headset -- MENU_AT)                           // (a headset's start or recentring: you where you were -- XR_ALIGN)
   stepVeil(performance.now());
   tickAchievements(performance.now());   // (a notice shown)
   tickClock(performance.now());          // (the game's clock: a second a second -- and what it brings on, tickBody)
