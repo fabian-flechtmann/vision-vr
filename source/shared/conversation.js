@@ -85,9 +85,9 @@ export const FIXES = {
     { kind: 'set', slot: 1, variable: 'tom3', value: 1, source: 'r1 tom3' }, { kind: 'set', slot: 2, variable: 'tom3', value: 1, source: 'r2 tom3' }] },
   // (Max on the lift's first button, `max/intro`: of his three topics one, "MAX Intern" (#104), never open (gate 99) --
   // two, neither a way out (a misclick: hunting for the exit through a large tree); a third, ours, "Wo muss ich
-  // hin?" (it was "Nichts, danke"): his hint by the story's progress, `@maxtipp$` (shared/maxhints.js), and over -- only
-  // once you are stuck, 72 game hours without the story moving on (`maxhilfe` 1), till then "Nichts, danke." again, the
-  // user's, 2026-12-21; a hint to
+  // hin?": his hint by the story's progress, `@maxtipp$` (shared/maxhints.js), and over -- only once you are stuck, 72
+  // game hours without the story moving on (`maxhilfe` 1), the user's, 2026-12-21; and "Nichts, danke." always, after it
+  // -- a fourth answer then, no longer in its place: the user's, 2026-12-31; a hint to
   // sleep (`maxschlaf`) followed, after your "...", by a second screen: where you find your flat -- the user's,
   // docs/max-hints.md)
   // (Zeng's tip at Stufe 3, `zeng/pyratip1`: his line naming Argenta Silberblick (#48) sets `puzzle` 1 -- else unused at
@@ -138,8 +138,8 @@ export const FIXES = {
     add: [{ gate: 123, text: 'Wo muss ich hin? ', succ: ['+1', null, null, null, null] }, { text: 'Mal sehen... @maxtipp$ ', succ: ['+2', null, null, null, null] },
       { gate: 122, text: '... ', succ: ['+3', null, null, null, null] },
       { text: 'Wo Du wohnst findest Du wenn Du erst den Knopf mit dem Tower und dann den Knopf mit dem Haus drückst. ' },
-      { gate: 124, text: 'Nichts, danke. ' }],
-    rules: [['maxschlaf', 1, 122], ['maxhilfe', 1, 123], ['maxhilfe', 0, 124]].map(([left, right, slot]) => ({ kind: 'gate', slot, source: `v${slot} ${left}=${right}`,
+      { text: 'Nichts, danke. ', always: true }],   // (always: a fourth past the original's three, when the hint is offered)
+    rules: [['maxschlaf', 1, 122], ['maxhilfe', 1, 123]].map(([left, right, slot]) => ({ kind: 'gate', slot, source: `v${slot} ${left}=${right}`,
       parsed: { groups: [[{ op: null, term: { kind: 'compare', left, op: '=', right } }]], source: `${left}=${right}` } })) },
   // (the bed, `bett/bett`: once you said yes ("Aber natürlich, Bett!" -- its effect `tom4` 1, the bed's script's `if
   // tom4=1`, sleep), only the hours -- no way back. Ours after them, "Ich bin doch nicht müde.": `tom4` 0 again, no

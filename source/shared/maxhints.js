@@ -1,5 +1,5 @@
 // Max's hints -- ours, not the original's (the user's wish, docs/max-hints.md): in his menu in the lift
-// (`max/intro`) "Wo muss ich hin?" in place of our "Nichts, danke" (shared/conversation.js FIXES); his answer
+// (`max/intro`) "Wo muss ich hin?" before our "Nichts, danke" (shared/conversation.js FIXES); his answer
 // `@maxtipp$`, made here from the game's state, the first that applies. A state that ends in a call in the
 // lift (its INIT: Elo's at Stufe 2 `robot=1`, McClone's at Stufe 5 `robot=0`, Max's explosion at Stufe 5
 // `puzzle=2`) is over before you can ask him: none for those.
@@ -101,7 +101,7 @@ export function hintVariable(name, get) {
 }
 
 // (the hints only once you are stuck -- the user's, 2026-12-21: with the Notizbuch the player keeps track themselves,
-// and the original lives on the feeling of being lost; so Max offers "Wo muss ich hin?" (in place of "Nichts, danke.")
+// and the original lives on the feeling of being lost; so Max offers "Wo muss ich hin?" (before "Nichts, danke.", always there: the user's, 2026-12-31)
 // only after 72 game hours without the story moving on, and after his explosion the panel shows your thought under
 // "Außer Betrieb." only then. The story moving on: its step -- `stufe`, `robot` and the Stufe's hint, the courier's
 // steps too -- changed. Two variables of ours, kept with the save: MAXSTAND that step (a number made from it), MAXFORT
