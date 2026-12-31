@@ -2989,7 +2989,7 @@ function openDoor(door) {
   if (cardStillIn(door.square?.getWorldPosition(new THREE.Vector3()) ?? null)) return;
   // (the Pier's: it never opens nor moves -- the user's: through it at once, a fade)
   // (its intro then -- the user's: from black, the camera out over the sea, the intro's tune; in a headset straight in)
-  if (door.room && !inRoom && roomDoorKind(door.cell, door.d) === 'pier') { enterRoom(door); if (!renderer.xr.isPresenting) startIntro(); return; }
+  if (door.room && !inRoom && roomDoorKind(door.cell, door.d) === 'pier') { const intro = !renderer.xr.isPresenting; enterRoom(door, { quiet: intro }); if (intro) startIntro(); return; }   // (quiet: the menu or the intro told instead, the Pier when it ends -- endIntro)
   door.since = performance.now() / 1000;
 }
 // A door, or a lift (its own `set` and time to open: the cabin's 8 frames
@@ -3928,14 +3928,14 @@ function openRoomDoor() {
 const ROOM_TURN_IN = new Set(['11200301', '11800301', '13600301']);
 /** Whether walking into `script` from the corridor turns you round to its door (KEEP_FACING: An). */
 const turnsIn = (script) => ROOM_TURN_IN.has(script) && KEEP_FACING.way !== 'off';
-function enterRoom(door, { walked = false } = {}) {   // (walked: through its door from the corridor -- ROOM_TURN_IN)
+function enterRoom(door, { walked = false, quiet = false } = {}) {   // (walked: through its door from the corridor -- ROOM_TURN_IN; quiet: not told to the statistics -- openDoor's Pier)
   const key = `${door.cell}|${door.d}`;
   const placed = roomPeek?.key === key ? roomPeek : placeRoom(door);   // (the one seen through the door: in it you go)
   unturnPeek(roomPeek); roomPeek = null;   // (turned as you will be: now you are)
   if (!placed) return;
   const { root, at, into, plane, view } = placed;
   sealRoom(root);
-  roomScript = placed.script; roomEntered(roomScript);   // (the statistics: docs/metrics.md)
+  roomScript = placed.script; if (!quiet) roomEntered(roomScript);   // (the statistics: docs/metrics.md)
   const head = standPos();   // (you, not the free camera: its offset carried, as a head's)
   rig.position.x += at.x - head.x; rig.position.z += at.z - head.z;
   faceInto(into);
@@ -5822,12 +5822,13 @@ function startIntro() {
   };
   introJob.skip = skip; addEventListener('pointerdown', skip, true); addEventListener('keydown', skip, true);
   // (then the menu, or the intro -- after its listeners)
-  if (introMenu) { introMenu = false; playTune(null); openMenu('start'); }   // (no music under the menu -- the user's)
+  // (the statistics: the start's menu, else the intro -- not the Pier's room, entered only as it ends: the user's, 2026-12-31)
+  if (introMenu) { introMenu = false; playTune(null); openMenu('start'); track('menu', 'open'); }   // (no music under the menu -- the user's)
   else beginIntro();
 }
 function beginIntro() {
   const J = introJob; if (!J) return;
-  closeMenu();
+  closeMenu(); track('intro', 'play');
   J.t0 = performance.now() / 1000;
   // (a new game's music at 20 % -- the user's: the slider so, kept as you set it after)
   setVolume('music', 20);
@@ -5845,7 +5846,7 @@ const introB = (F) => new THREE.Vector3(-PIER.w / 2, F.wet + 0.8, F.zS - 4);
  *  them jump; the hall shown; then the curve. */
 function turnIntro() {
   const J = introJob; if (!J?.t0 || J.turn) return;
-  const v = inRoom?.view; if (!v?.userData.hall) { endIntro(); return; }
+  const v = inRoom?.view; if (!v?.userData.hall) { endIntro(true); return; }
   const t = performance.now() / 1000 - J.t0, dx = -8 * ((J.m ?? 0) + t - INTRO.boats);   // (the curve's start less where the camera is)
   v.updateMatrixWorld(true);
   const w = v.localToWorld(new THREE.Vector3(dx, 0, 0)).sub(v.localToWorld(new THREE.Vector3()));
@@ -5894,7 +5895,7 @@ function tickIntro() {
     // (the title and the credits going on as they were -- across with the strafe, rolling -- while they fade: the user's)
     if ((now - J.turn.t0) < CREDITS.fade) { const pv = B.clone(); pv.x += 8 * (now - J.turn.t0); tickCredits(v, F, t, pv); }
     fadeCredits((now - J.turn.t0) / CREDITS.fade);
-    if (u >= 1) { endIntro(); return true; }
+    if (u >= 1) { endIntro(true); return true; }
   }
   rig.updateMatrixWorld(true);
   camera.position.copy(rig.worldToLocal(v.localToWorld(p.clone())));
@@ -5943,8 +5944,9 @@ function tickCredits(v, F, t, p) {
   credits.material.map.wrapT = THREE.ClampToEdgeWrapping;
   onBand(credits, v, F, p, 0, 320, CREDITS.top, CREDITS.top + CREDITS.rows);
 }
-function endIntro() {
+function endIntro(landed = false) {   // (landed: at its end, in the hall -- not a save loaded over it)
   const J = introJob; if (!J) return;
+  if (landed && roomScript) roomEntered(roomScript);   // (the statistics: now at the Pier -- openDoor's quiet)
   if (J.skip) { removeEventListener('pointerdown', J.skip, true); removeEventListener('keydown', J.skip, true); }
   introJob = null; veil.visible = false; veil.material.opacity = 0;
   closeMenu(); if (credits) credits.visible = false; if (title) title.visible = false;

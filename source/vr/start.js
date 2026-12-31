@@ -1,6 +1,6 @@
 // The page's start, before the game (vr/main.js) loads: the game's files come from the player's own copy, unpacked
 // in the browser (unpack/) and kept there -- the start's menu over the night sea (ours, nothing of the game's: the
-// Pier's sea, sky, dolphins, clouds -- vr/room.js buildPierView) with one button, "Spieldateien auswählen"; the
+// Pier's sea, sky, dolphins, clouds -- vr/room.js buildPierView) with one button, "Datei auswählen"; the
 // zip picked, unpacked, the bar in the button's place, the game loading on it (vr/index.html `loading`), then the
 // game's own menu over the same sea (vr/main.js) -- the copy given as a zip of the game's folder (unpack/zip.js). The
 // files kept in this browser already: the bar at once. Its letters VT323 (vr/fonts, the SIL Open Font License) -- the game's own font is in the game's files.
@@ -11,8 +11,9 @@
 import { buttonAt } from './seapanel.js';
 import { serviceWorker, unpacked, lacking, amigaVersion, unpackAndKeep, setSource, VERSION } from '../unpack/store.js';
 import { metrics, track } from './metrics.js';
-// (the statistics, from the start: docs/metrics.md -- the build's commit and the unpacking's VERSION)
-metrics.init({ buildId: `${typeof __BUILD__ !== 'undefined' ? __BUILD__ : 'modules'} v${VERSION}` });
+// (the statistics: docs/metrics.md -- the build's commit and the unpacking's VERSION. Not from the page's load: picking
+// a file is the consent, nothing sent before it -- or a copy kept here, picked before: the user's, 2026-12-31)
+const statsStart = () => metrics.init({ buildId: `${typeof __BUILD__ !== 'undefined' ? __BUILD__ : 'modules'} v${VERSION}` });
 import { zipEntries } from '../unpack/zip.js';
 
 const BARE = !location.search;
@@ -88,6 +89,7 @@ async function main() {
   const sw = server ? false : await serviceWorker().catch(() => false);
   if (server) { await Promise.race([setSource('server').catch(() => {}), new Promise((ok) => setTimeout(ok, 300))]); serviceWorker().catch(() => {}); }   // (the source written first: a worker already in charge answers from it at once; not waited for long: the tests' headless browser never answers)
   const kept = !server && sw && await unpacked();
+  if (kept) statsStart();
   if (sw) await setSource('browser').catch(() => {});
   if (!BARE && (kept || server)) return startGame();       // (a test start: as before, the dark bar)
   await document.fonts.load('13px VT323').catch(() => {});
@@ -98,6 +100,7 @@ async function main() {
     if (!sw) { panel({ failed: true }); showBar(0, 'Dieser Browser kann die Spieldateien nicht behalten'); return; }
     // (the zip looked into first -- its list only: VISION, the files the unpacking needs -- then given to the worker)
     const check = async (zip) => {
+      statsStart();   // (a file picked: the statistics from here -- metrics.init once)
       let miss;
       // (not one, or not the game's: said on the panel, as the menu's questions, with OK -- the user's: not the browser's
       // alert; the reason in the console)

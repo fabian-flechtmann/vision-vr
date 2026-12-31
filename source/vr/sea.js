@@ -9,7 +9,7 @@ import { makeOutlook, makeCalmWater, SUN, skyNow } from './fixtures.js';
 import { PhotoPost } from './photo.js';
 import { BAKED } from './baked.js';
 
-import { FOV, MENU, PANEL, LABEL, NOTE } from './seapanel.js';
+import { FOV, MENU, PANEL, LABEL, NOTE, STATS } from './seapanel.js';
 import { canvasTexture } from './textures.js';
 
 const EYE = 1.6;                                         // (vr/main.js EYE_STANDARD)
@@ -42,12 +42,12 @@ export function makeSea(canvas, { width, height, dpr = 1 }) {
   post = new PhotoPost(renderer, scene, camera, { bloom: 0, radius: BAKED.bloomRadius, threshold: BAKED.threshold, knee: true, marked: true });
   // (the menu's panel, as vr/main.js showMenu's -- one line; over it room for an error's lines, as the menu's
   // questions -- the button where it was all the same: seapanel.js buttonAt)
-  const E = 6 + 10 * Math.max(3, NOTE.length), H = PANEL.h + E;   // (the rows over the button: NOTE's, 3 or 4 -- the button where it was)
+  const E = 6 + 10 * Math.max(3, NOTE.length), B = STATS ? 10 : 0, H = PANEL.h + E + B;   // (the rows over the button: room for an error's three, NOTE's; under it STATS -- the button where it was)
   const c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(MENU.w * MENU.S, H * MENU.S) : Object.assign(document.createElement('canvas'), { width: MENU.w * MENU.S, height: H * MENU.S });
   const tex = canvasTexture(c, { mag: 'nearest' });
   const panel = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, fog: false }));
   const row = (PANEL.wide * 1.2) / MENU.w;                  // (m a panel's row)
-  panel.renderOrder = 55; panel.position.set(0, PANEL.y + (E / 2) * row, -PANEL.d); camera.add(panel);
+  panel.renderOrder = 55; panel.position.set(0, PANEL.y + ((E - B) / 2) * row, -PANEL.d); camera.add(panel);
   panel.scale.set(PANEL.wide, H * row, 1);
   const state = { mode: 'button', bar: 0, text: '', lit: false, failed: false, lines: [] };
   const draw = () => {
@@ -71,6 +71,12 @@ export function makeSea(canvas, { width, height, dpr = 1 }) {
     const X = (MENU.w / 2) * Sc, Y = (top + 4.5) * Sc;
     g.lineJoin = 'round'; g.lineWidth = 1.6 * Sc; g.strokeStyle = '#0a0c20'; g.strokeText(label, X, Y);
     g.fillStyle = state.failed ? '#ff9a8a' : '#ffffff'; g.fillText(label, X, Y);
+    // (waiting: the statistics' line under the button, smaller, on the sea itself)
+    if (STATS && state.mode === 'button') {
+      g.font = `${8 * Sc}px VT323, monospace`;
+      const yy = (top + 12.5 + 7) * Sc;
+      g.lineWidth = 1.4 * Sc; g.strokeStyle = '#0a0c20'; g.strokeText(STATS, X, yy); g.fillStyle = '#ffffff'; g.fillText(STATS, X, yy);
+    }
     // (the error's lines, each in the middle, a long one smaller to fit)
     lines.forEach((t, i) => {
       g.font = `${11 * Sc}px VT323, monospace`;
