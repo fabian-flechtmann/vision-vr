@@ -161,7 +161,7 @@ export function makeDesk() {
     /** Switched on (the line opening) or off at once. */
     set on(v) { st.on = Boolean(v); if (!v) st.power = 0; },
     /** Placed in the rig: its front edge `ahead` m before the head along `f` (level), its top `below` m under the eye. */
-    place(head, f, { ahead = 0.42, below = 0.9 } = {}) {
+    place(head, f, { ahead = 0.42, below = 0.8 } = {}) {   // (below: the screen's middle ~12 degrees under the eye, its top just over it -- the user's, 2026-12-31: 10 cm up)
       group.position.copy(head).addScaledVector(f, ahead); group.position.y = head.y - below;
       group.rotation.set(0, Math.atan2(-f.x, -f.z), 0);
     },

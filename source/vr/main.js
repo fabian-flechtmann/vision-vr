@@ -144,7 +144,12 @@ function setLens() {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
 }
-rig.add(camera);
+// (the headset's own offset, between the rig and the camera -- the user's friend, 2026-12-31: on the Steam Frame the head
+// stood metres from the rig, SteamVR's floor origin the play area's middle; the rig the game's, as on the desktop (your
+// spot, its way), this group the headset's: set by alignHead so the head is on the rig's spot facing its way, else left
+// alone -- the controllers, the desk, the keyboard and the menu in it too, as the head is. Off a headset: nothing)
+const xrPad = new THREE.Group(); rig.add(xrPad);
+xrPad.add(camera);
 
 // -- the floor's data ---------------------------------------------------------
 
@@ -5073,7 +5078,7 @@ const nextTo = (cell, at) => { if (!cell || !here || !at) return false; const p 
 // (the game's pointers, twice their pixels -- the user's; sharp, as web/app.js gameCursor: their points with them --
 // the speech bubble (LABER) over a walker, the question mark (FRAGEZEI) over what a room's picture or a corridor object
 // says, the arrow forward (VORWARTS) over a door -- one click opens it (the user's))
-const gameCursors = {};
+const gameCursors = {}, cursorPics = {};
 for (const name of ['LABER', 'FRAGEZEI', 'VORWARTS', 'GRABSCH', 'NORMAL', 'UMDREHEN', 'DREHRECH', 'DREHLINK']) {
   const SCALE = 2, hot = scenes.pointerHot?.[name] ?? [0, 0];
   gameCursors[name] = 'pointer';
@@ -5082,6 +5087,7 @@ for (const name of ['LABER', 'FRAGEZEI', 'VORWARTS', 'GRABSCH', 'NORMAL', 'UMDRE
     const g = c.getContext('2d'); g.imageSmoothingEnabled = false; g.drawImage(im, 0, 0, c.width, c.height);
     const [hx, hy] = hot.map((v) => v * SCALE + Math.floor(SCALE / 2));
     gameCursors[name] = `url(${c.toDataURL('image/png')}) ${hx} ${hy}, pointer`;
+    cursorPics[name] = { canvas: c, hot: [hx, hy] };   // (the headset's pointer at the laser's end: laserPointer)
   }).catch(() => {});
 }
 renderer.domElement.addEventListener('pointermove', (e) => { hover = ndcOf(e); updateCursor(); });
@@ -5249,12 +5255,94 @@ const aimController = (ctl) => {
 /** ... and the floor it meets, if any (aimController's ray). */
 const controllerRay = (ctl) => { aimController(ctl); return ray.intersectObjects(floors)[0]; };
 const controllerStair = (ctl) => { aimController(ctl); return stairOnRay(); };   // (the ray set, the flight on it)
+// (the laser ends where it meets the first thing seen, the game's pointer there -- the user's, 2026-12-31: as the desktop's
+// cursor, the original's pictures by what a click would do (updateCursor's rules, on the controller's ray): the arrow
+// forward over a door, the stairs, the floor a step goes to; the speech bubble over a walker; the question mark over
+// what says something; the hand to take; the plain arrow elsewhere -- the menus, a conversation, the keyboard too, they
+// light up themselves. Its point on the spot, the picture facing you, as large to the eye wherever; the other hand's
+// laser its full length)
+const LASER = { len: 8, size: 0.06 };   // (size: the picture's height a metre away, m)
+const laserRay = new THREE.Raycaster(); laserRay.params.Line.threshold = 0.001; laserRay.params.Points.threshold = 0.001;
+const laserMark = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, fog: false, toneMapped: false }));
+laserMark.renderOrder = 1e9 + 4; laserMark.layers.set(HUD_LAYER); laserMark.visible = false; laserMark.frustumCulled = false; scene.add(laserMark);
+const laserTex = new Map();
+/** What a click with the controller would do now, as the desktop's cursor tells it: a pointer's name, or null (none:
+ *  the game's own drawn on its screen, a spell's dark). `ray` aimed already. */
+function laserKind() {
+  if (BODY.busy && !BODY.talk) return null;
+  if (vkb?.visible && vkb.on(ray)) return 'NORMAL';
+  if (DESK.was || menuOpen() || talk.mesh.visible || notebook.open || watchOn()) return 'NORMAL';
+  if (inRoom?.games && gameRoom?.running && gameRoom.onScreen(ray) && gameRoom.inGame) return null;
+  if (inLift) { const z = liftZone(ray); return POINTER_OF[z?.letter] ?? 'NORMAL'; }
+  if (walkers && !inRoom && walkers.hit(ray, nextTo)) return 'LABER';
+  if (inRoom) {
+    const z0 = !stepsPlaying && !onAtriumDeck(ray) && roomZone(ray);
+    const z = z0 && inRoom.view?.userData.atrium ? { ...z0, letter: roomRun.po?.zone === z0.zone ? 'V' : 'F' }
+      : z0 && subWay(z0.zone) ? { ...z0, letter: roomRun.clicks?.zone === z0.zone && roomRun.clicks.n >= 1 ? 'V' : 'F' } : z0;
+    if (z?.letter === 'S') return 'LABER';
+    if (z?.letter === 'F') return 'FRAGEZEI';
+    if (z?.letter === 'G') return 'GRABSCH';
+    if (z?.letter === 'V') return 'VORWARTS';
+    if (!stepsPlaying && (roomDoorAt(ray) || liftDoorAt(ray) || onAtriumDeck(ray))) return 'VORWARTS';
+    return POINTER_OF[z?.letter] ?? 'NORMAL';
+  }
+  if (doorBusy()) return 'NORMAL';
+  const th = terminalOnRay(); if (th) return th.object.userData.terminal.plan ? 'FRAGEZEI' : 'NORMAL';
+  const sm = snackOnRay(); if (sm) return snackPartText(sm) ? 'FRAGEZEI' : 'NORMAL';
+  if (doorAt(ray)?.door || stairOnRay()) return 'VORWARTS';
+  if (wallObjectAt(ray)) return 'FRAGEZEI';
+  if (ray.intersectObjects(floors)[0]) return 'VORWARTS';
+  return 'NORMAL';
+}
+/** What the headset draws now, for the lasers to stop at -- at the desk the desk alone -- not what is hidden, the sky's
+ *  sphere, what hangs on your head, a laser: made once a frame. */
+const laserList = [];
+function laserTargets() {
+  laserList.length = 0;
+  laserRay.layers.mask = DESK.was ? 1 << DESK_LAYER : camera.layers.mask & ~(1 << HUD_LAYER);
+  scene.traverseVisible((o) => {
+    if (!o.isMesh || o.parent === camera || o.parent?.parent === camera) return;
+    const m = Array.isArray(o.material) ? o.material[0] : o.material;
+    if (!m || m.visible === false || (m.depthWrite === false && o.renderOrder < 0)) return;
+    laserList.push(o);
+  });
+}
+/** Where the ray (`ray`, aimed) first meets one of them: its distance, or null. */
+function laserHit() { laserRay.ray.copy(ray.ray); return laserRay.intersectObjects(laserList, false)[0]?.distance ?? null; }
+function holdLaser() {
+  if (!renderer.xr.isPresenting) { laserMark.visible = false; return; }
+  laserTargets();
+  let d = null;
+  for (const [i, c] of pointers.entries()) {   // (both lasers to what they meet; the pointer on the one that clicks)
+    if (!c.userData.line) continue;
+    aimController(c); const di = laserHit();
+    c.userData.line.scale.z = di ?? LASER.len;
+    if (i === lastHand) d = di;
+  }
+  const ctl = pointers[lastHand];
+  if (!ctl?.userData.line || d === null) { laserMark.visible = false; return; }
+  aimController(ctl);
+  // (the menu's button, a conversation's answer pointed at: lit, as under the desktop's mouse -- at the desk holdDesk's)
+  if (menuOpen() && !DESK.was) menuHover(ray); else if (talk.mesh.visible && !menuOpen()) talk.hover(ray);
+  aimController(ctl);
+  const kind = laserKind();
+  aimController(ctl);   // (laserKind's own rays may have moved it)
+  const pic = kind && cursorPics[kind];
+  if (!pic) { laserMark.visible = false; return; }
+  let t = laserTex.get(kind); if (!t) { t = canvasTexture(pic.canvas, { mag: 'nearest' }); laserTex.set(kind, t); }
+  const M = laserMark.material; if (M.map !== t) { M.map = t; M.needsUpdate = true; }
+  const h = LASER.size * d, w = h * pic.canvas.width / pic.canvas.height;
+  laserMark.scale.set(w, h, 1);
+  laserMark.center.set(pic.hot[0] / pic.canvas.width, 1 - pic.hot[1] / pic.canvas.height);   // (its point on the spot)
+  laserMark.position.copy(ray.ray.origin).addScaledVector(ray.ray.direction, d * 0.995);   // (a hair before it: on the near side)
+  laserMark.visible = true;
+}
 for (let i = 0; i < 2; i++) {
   const ctl = renderer.xr.getController(i);
   const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
     new THREE.LineBasicMaterial({ color: 0xf2d16b }));
-  line.scale.z = 8; line.layers.set(HUD_LAYER);   // (seen at the desk too: renderDesk)
-  ctl.add(line);
+  line.scale.z = LASER.len; line.layers.set(HUD_LAYER);   // (seen at the desk too: renderDesk)
+  ctl.add(line); ctl.userData.line = line;
   ctl.addEventListener('selectstart', () => { lastHand = i; if (BODY.busy) return; if (inRoom?.games && inRoom.state === 'in' && !menuOpen()) { aimController(ctl); ctl.userData.game = Boolean(gameRoom?.down(ray)); } });
   // (the grip the right button on the game room's screen: the Schatten's turn)
   ctl.addEventListener('squeezestart', () => { if (BODY.busy) return; if (inRoom?.games && inRoom.state === 'in' && !menuOpen()) { aimController(ctl); gameRoom?.right(ray, true); } });
@@ -5286,7 +5374,7 @@ for (let i = 0; i < 2; i++) {
     else if (obj) objectSay(obj);   // (a corridor object: its words)
     else if (hit) step(stepToward(hit.point));
   });
-  rig.add(ctl);
+  xrPad.add(ctl);
   pointers.push(ctl);
 }
 // (a headset's head where the screen's eye was, facing as it faced: the headset sets the camera inside the rig from its
@@ -5294,22 +5382,28 @@ for (let i = 0; i < 2; i++) {
 // Steam Frame you stood metres off: behind the Pier's door, the pointers at your hands all the same -- the user's friend,
 // 2026-12-31. At the session's start, once the headset has a pose (two frames drawn), and after a recentring in the
 // headset's own menu (its space's `reset`): the rig turned (a reset: docs/vr-view.md) and moved, its height kept)
-const XR_ALIGN = { want: null, frames: 0 };
-const alignWanted = () => ({ at: camera.getWorldPosition(new THREE.Vector3()), dir: camera.getWorldDirection(new THREE.Vector3()) });
+const XR_ALIGN = { want: null, frames: 0 };   // (want: { yaw } -- the head's way against the rig's, radians; 0 the rig's own)
+/** The way the camera looks now against the rig's -z (radians, about +y): kept across an alignment. */
+const yawInRig = () => { const d = rig.worldToLocal(camera.getWorldDirection(new THREE.Vector3()).add(rig.getWorldPosition(new THREE.Vector3()))); return Math.atan2(-d.x, -d.z); };
 function alignHead() {
   const A = XR_ALIGN;
   if (!A.want || !renderer.xr.isPresenting || ++A.frames < 3) return;
-  const { at, dir } = A.want; A.want = null;
-  faceToward(dir);
-  const head = headPos();
-  rig.position.x += at.x - head.x; rig.position.z += at.z - head.z;
+  const yaw = A.want.yaw ?? 0; A.want = null;
+  // (the camera's pose in xrPad is the headset's in its floor space: turned so its way is `yaw` in the rig, moved so
+  // it stands over the rig's origin -- its height the headset's)
+  const phi = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ').y, turn = yaw - phi;
+  xrPad.rotation.set(0, turn, 0);
+  const c = new THREE.Vector3(camera.position.x, 0, camera.position.z).applyAxisAngle(new THREE.Vector3(0, 1, 0), turn);
+  xrPad.position.set(-c.x, 0, -c.z); xrPad.updateMatrixWorld(true);
 }
+/** In a headset: you put back on your spot, facing `yaw` against the rig's way (0: its own) -- in a few frames. */
+const realign = (yaw = 0) => { if (renderer.xr.isPresenting) Object.assign(XR_ALIGN, { want: { yaw }, frames: 0 }); };
 renderer.xr.addEventListener('sessionstart', () => {
-  Object.assign(XR_ALIGN, { want: alignWanted(), frames: 0 });   // (the screen's eye: before the camera is the headset's)
-  renderer.xr.getReferenceSpace()?.addEventListener?.('reset', () => { if (!XR_ALIGN.want) Object.assign(XR_ALIGN, { want: alignWanted(), frames: 0 }); });   // (where you were before the recentring)
+  Object.assign(XR_ALIGN, { want: { yaw: introJob ? 0 : yawInRig() }, frames: 0 });   // (the way the screen looked -- the intro's flight not: at the desk then, the hall the way the rig faces)
+  renderer.xr.getReferenceSpace()?.addEventListener?.('reset', () => { if (!XR_ALIGN.want) Object.assign(XR_ALIGN, { want: { yaw: yawInRig() }, frames: 0 }); });   // (a recentring: on your spot again, the way you looked)
   camera.position.set(0, 0, 0); setLens();
 });
-renderer.xr.addEventListener('sessionend', () => { camera.position.set(0, EYE, 0); setLens(); });
+renderer.xr.addEventListener('sessionend', () => { xrPad.position.set(0, 0, 0); xrPad.rotation.set(0, 0, 0); camera.position.set(0, EYE, 0); setLens(); });
 
 // -- where a step would land: a translucent marker on the floor ---------------
 const marker = new THREE.Group();
@@ -5946,7 +6040,7 @@ function tickIntro() {
   }
   if (introCam() === crtCam) { crtCam.position.copy(v.localToWorld(p.clone())); crtCam.lookAt(v.localToWorld(p.clone().add(look))); return true; }   // (at the desk: the screen's camera, the head left alone)
   rig.updateMatrixWorld(true);
-  camera.position.copy(rig.worldToLocal(v.localToWorld(p.clone())));
+  camera.position.copy(camera.parent.worldToLocal(v.localToWorld(p.clone())));
   camera.lookAt(v.localToWorld(p.clone().add(look)));
   return true;
 }
@@ -6001,7 +6095,7 @@ function endIntro(landed = false) {   // (landed: at its end, in the hall -- not
   if (inRoom?.view?.userData.hall) inRoom.view.userData.hall.visible = true;
   skyFromClock();   // (the game's own clock's again: its 12:30 at a new game, init.par's)
   camera.position.set(0, EYE, 0); yaw = 0; pitch = 0; camera.rotation.set(0, 0, 0, 'YXZ');   // (you, on your place, looking south)
-  if (renderer.xr.isPresenting) Object.assign(XR_ALIGN, { want: { at: rig.localToWorld(new THREE.Vector3(0, EYE, 0)), dir: new THREE.Vector3(0, 0, -1).applyQuaternion(rig.quaternion) }, frames: 0 });   // (in a headset: your head there -- alignHead)
+  realign(0);   // (in a headset: your head there -- alignHead)
 }
 // (the menu -- the user's: at the start (/vr/ opened bare) over the sea at night, before the intro; in the game Escape
 // brings it back. Bright on the dark, in the game's font, on a panel 2.5 m before you. New game the intro (the original's
@@ -6754,8 +6848,8 @@ function holdDesk() {
   const now = performance.now(), dt = Math.min(0.1, (now - DESK.last) / 1000); DESK.last = now;
   const on = deskOn();
   if (on && !DESK.was) {
-    const d = DESK.d ??= (() => { const d = makeDesk(); rig.add(d.group); return d; })();
-    const f = camera.getWorldDirection(new THREE.Vector3()); rig.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
+    const d = DESK.d ??= (() => { const d = makeDesk(); xrPad.add(d.group); return d; })();
+    const f = camera.getWorldDirection(new THREE.Vector3()); xrPad.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
     if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize();
     d.place(camera.position, f); d.group.visible = true; d.on = true;
     if (!renderer.xr.isPresenting) {   // (?desk on the desktop: looking at the screen -- a head would look down at it itself)
@@ -6786,10 +6880,10 @@ function renderDesk() {
 // as it appears, tilted toward you like a desk's, out of the way of what you look at; its keys sent as a real keyboard's
 // through onKey: vr/vkeyboard.js)
 let vkb = null;
-const keyboard = () => vkb ??= (() => { const k = makeKeyboard({ font: talk.font ?? scenes.font, sheet: talk.sheets.white }); rig.add(k.mesh); return k; })();
+const keyboard = () => vkb ??= (() => { const k = makeKeyboard({ font: talk.font ?? scenes.font, sheet: talk.sheets.white }); xrPad.add(k.mesh); return k; })();
 const keyboardWants = () => (!renderer.xr.isPresenting || menuOpen() || XR_ALIGN.want ? null
   : notebook.open ? 'notebook'
-  : talk.mesh.visible && talk.asking ? 'talk'
+  : talk.mesh.visible && talk.asking && !talk.writing ? 'talk'   // (only once their line is written: the answer to type due -- not while Max talks, the user's)
   : inRoom && inRoom.state === 'in' && roomRun?.keysOwn && !talk.mesh.visible ? 'room' : null);
 function holdKeyboard() {
   const mode = keyboardWants();
@@ -6797,7 +6891,7 @@ function holdKeyboard() {
   const k = keyboard(), was = k.visible;
   k.show(mode);
   if (!was) {   // (placed as it appears: half a metre before you the way you look, 55 cm under the eye, its face to you)
-    const f = camera.getWorldDirection(new THREE.Vector3()); rig.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
+    const f = camera.getWorldDirection(new THREE.Vector3()); xrPad.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
     if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize();
     k.mesh.position.copy(camera.position).addScaledVector(f, 0.5); k.mesh.position.y -= 0.55;
     k.mesh.rotation.set(-0.8, Math.atan2(-f.x, -f.z), 0, 'YXZ');
@@ -6845,7 +6939,7 @@ function padProfiles() {
 function padAction(action, down) {
   if (action === 'watch') { if (down) onKey({ key: '', action, target: null, ctrlKey: false, altKey: false, metaKey: false, repeat: false, preventDefault() {} }); else hideWatch(); return; }
   if (!down) return;
-  if (action === 'reset' && renderer.xr.isPresenting) { faceToward(new THREE.Vector3(0, 0, -1).applyQuaternion(rig.quaternion)); return; }   // (in a headset: you turned to face the way the rig does)
+  if (action === 'reset' && renderer.xr.isPresenting) { realign(0); return; }   // (in a headset: back on your spot, facing the way the rig does)
   onKey({ key: action === 'menu' ? 'Escape' : '', action: action === 'menu' ? null : action, target: null, ctrlKey: false, altKey: false, metaKey: false, repeat: false, preventDefault() {} });
 }
 const GAMEPAD_MAP = [[12, 'forward'], [13, 'back'], [14, 'left'], [15, 'right'], [4, 'turnLeft'], [5, 'turnRight'], [11, 'reset'], [9, 'menu'], [8, 'notebook'], [3, 'watch']];
@@ -6903,9 +6997,9 @@ function holdMenu() {
     const m = menu.mesh;
     if (!xr) { (mode === 'desk' ? crtCam : camera).add(m); m.position.set(0, mode === 'desk' ? -0.08 : -0.15, mode === 'desk' ? -1.45 : -2.5); m.rotation.set(0, 0, 0); }   // (on the tube nearer: its letters readable, its lines easy to point at)   // (at the desk on the screen's camera: in the picture)
     else {
-      const f = camera.getWorldDirection(new THREE.Vector3()); rig.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
+      const f = camera.getWorldDirection(new THREE.Vector3()); xrPad.worldToLocal(f.add(headPos())).sub(camera.position).setY(0);
       if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize();
-      rig.add(m); m.position.copy(camera.position).addScaledVector(f, 2.5); m.position.y -= 0.15;
+      xrPad.add(m); m.position.copy(camera.position).addScaledVector(f, 2.5); m.position.y -= 0.15;
       m.rotation.set(0, Math.atan2(-f.x, -f.z), 0);
     }
   }
@@ -7251,6 +7345,7 @@ renderer.setAnimationLoop(() => {
   pollPads();                            // (the controllers' and gamepads' buttons as the actions' keys -- pollPads)
   holdDesk();                            // (in a headset while the intro's job is on: the desk -- DESK)
   holdKeyboard();                        // (in a headset where typing is wanted: the keyboard -- vkeyboard.js)
+  holdLaser();                           // (the active controller's laser to what it meets, the game's pointer there)
   holdMenu();                            // (the menu: on the camera on the screen, put before you in a headset -- MENU_AT)                           // (a headset's start or recentring: you where you were -- XR_ALIGN)
   stepVeil(performance.now());
   tickAchievements(performance.now());   // (a notice shown)
@@ -7367,7 +7462,7 @@ renderer.setAnimationLoop(() => {
     kitPost.render();
     camera.layers.enable(OVER);
     // (and the menu, whenever it is open: over any fade -- overVeil)
-    if (scripted || menuOpen() || notebook.open) { camera.layers.set(OVER); const was = renderer.autoClear, bg = scene.background, fog = scene.fog; renderer.autoClear = false; scene.background = null; scene.fog = null; renderer.render(scene, camera); renderer.autoClear = was; scene.background = bg; scene.fog = fog; camera.layers.enable(0); }
+    if (scripted || menuOpen() || notebook.open) { const mask = camera.layers.mask; camera.layers.set(OVER); const was = renderer.autoClear, bg = scene.background, fog = scene.fog; renderer.autoClear = false; scene.background = null; scene.fog = null; renderer.render(scene, camera); renderer.autoClear = was; scene.background = bg; scene.fog = fog; camera.layers.mask = mask; }   // (every layer back: enable(0) alone lost the lasers' -- HUD_LAYER -- for good, the user's friend's headset)
   } else if (DESK.was) renderDesk(); else renderer.render(scene, camera);
 });
 
