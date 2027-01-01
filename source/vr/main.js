@@ -1439,8 +1439,10 @@ function corridorAxis(rough) {
  *  { at: the border's middle, toward: the way over it }. */
 function talkEdge(it, way = null) {
   const p = poseOf(here) ?? unfoldedPoses.get(here), head = headPos();
-  const [x, y] = here.split('/').map(Number);
-  const near = [`${x + 1}/${y}`, `${x - 1}/${y}`, `${x}/${y + 1}`, `${x}/${y - 1}`]
+  // (its neighbours the corridor's own (cell.near): along a ring past the columns it has no cell in -- E1's ring 5 from
+  // 23 straight to the spoke at 29; x +- 1 found no border toward Wendy coming out of it, only the one behind you, the
+  // conversation there -- the user's, 2027-01-01)
+  const near = Object.values(graph.cells.get(here)?.near ?? {}).filter(Boolean)
     .map((key) => ({ key, q: graph.cells.has(key) && unfoldedPoses.get(key) })).filter((n) => p && n.q)
     .map((n) => ({ key: n.key, at: new THREE.Vector3((p.x + n.q.x) / 2, 0, (p.z + n.q.z) / 2), toward: new THREE.Vector3(n.q.x - p.x, 0, n.q.z - p.z) }));
   const border = (key) => near.find((n) => n.key === key);
@@ -5497,12 +5499,15 @@ const yawInRig = () => { const d = rig.worldToLocal(camera.getWorldDirection(new
 function alignHead() {
   const A = XR_ALIGN;
   if (!A.want || !renderer.xr.isPresenting || ++A.frames < 3) return;
+  // (no head yet -- the headset's pose not in a session's first frames: waited for, up to ~2 s, so the height is set
+  // with the rest, at the desk too -- before, skipped there till the next alignment, the Pier's -- the user's, 2027-01-01)
+  if (camera.position.y <= 0.2 && A.frames < 180) return;
   const yaw = A.want.yaw ?? 0; A.want = null;
   // (the camera's pose in xrPad is the headset's in its floor space: turned so its way is `yaw` in the rig, moved so
   // it stands over the rig's origin -- and raised or lowered so the eyes are at the desktop's height, EYE, standing or
   // sitting (the user's, 2027-01-01: the Steam Frame's floor is a standing one; seated the camera sank 50 cm). Measured
   // here, at each alignment -- the reset button, a session's start, the headset's own recentring; crouching and leaning
-  // still move you. No height yet (no pose): left as it was)
+  // still move you. No height after the wait: left as it was)
   const phi = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ').y, turn = yaw - phi;
   xrPad.rotation.set(0, turn, 0);
   const c = new THREE.Vector3(camera.position.x, 0, camera.position.z).applyAxisAngle(new THREE.Vector3(0, 1, 0), turn);
