@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { cellSpec, variantOf, turnSide, D_OF_SIDE, SIDE_OF_D, panelTiles } from './kitcells.js';
 import { buildVariant, cutKinds, kitOf, meshPrint } from './corridorkit.js';
 import { loadImage } from '../shared/images.js';
+import { sectorAt } from '../shared/levels.js';
 import { canvasTexture } from './textures.js';
 
 const BASE = '../assets/kit/';
@@ -86,14 +87,17 @@ const STRIP_EDGE = { value: [68, 67].map(() => new THREE.Color()) };
 // it is, its strip's glow and the light it casts)
 const SECTOR_COLS = { value: SECTOR_YELLOW.map((u) => u.value) };
 const GLSL_SECTORS = `
-  uniform vec3 kitSectorCols[4]; uniform vec4 kitSides;   // (the sides N -z, E +x, S +z, W -x: their sectors; an open one 4 + the cell's own)
+  uniform vec3 kitSectorCols[4]; uniform vec4 kitSides;   // (the sides N -z, E +x, S +z, W -x: their sectors; an open one 4 + the cell's own; a wall a border runs through the middle of 8 + 4 its -along half's + its +along half's)
+  float kitSideSec(float s, float along) { if (s < 7.5) return mod(s, 4.0); float c = s - 8.0; float lo = floor(c / 4.0); return along < 0.0 ? lo : c - 4.0 * lo; }
+  vec4 kitSideSecs() { return vec4(kitSideSec(kitSides.x, vKitObj.x), kitSideSec(kitSides.y, vKitObj.z), kitSideSec(kitSides.z, vKitObj.x), kitSideSec(kitSides.w, vKitObj.z)); }
+  vec4 kitSideClosed() { return step(kitSides, vec4(3.5)) + step(vec4(7.5), kitSides); }
   vec3 kitSectorCol(float k) { return k < 0.5 ? kitSectorCols[0] : k < 1.5 ? kitSectorCols[1] : k < 2.5 ? kitSectorCols[2] : kitSectorCols[3]; }
   uniform vec3 kitSectorLights[4]; uniform vec3 kitStripEdge[2];
   float kitSideK() {                               // (the sector of the nearest wall -- across the corridor, not along it)
     vec4 d = vec4(4.0 + vKitObj.z, 4.0 - vKitObj.x, 4.0 - vKitObj.z, 4.0 + vKitObj.x);
-    vec4 closed = step(kitSides, vec4(3.5));
+    vec4 closed = kitSideClosed();
     vec4 dd = mix(vec4(99.0), d, closed);
-    vec4 k = mod(kitSides, 4.0);
+    vec4 k = kitSideSecs();
     if (min(min(dd.x, dd.y), min(dd.z, dd.w)) > 98.0) return k.x;   // (no wall: every side open, the cell's own)
     float m = min(min(dd.x, dd.y), min(dd.z, dd.w));
     return dd.x == m ? k.x : dd.y == m ? k.y : dd.z == m ? k.z : k.w;
@@ -113,10 +117,10 @@ const GLSL_SECTORS = `
   }
   vec3 kitGlowAt(float glow) {
     vec4 d = vec4(4.0 + vKitObj.z, 4.0 - vKitObj.x, 4.0 - vKitObj.z, 4.0 + vKitObj.x);
-    vec4 closed = step(kitSides, vec4(3.5));
+    vec4 closed = kitSideClosed();
     vec4 w = closed * exp(-max(d, 0.0) / 1.2);
     float sum = dot(w, vec4(1.0));
-    vec4 k = mod(kitSides, 4.0);
+    vec4 k = kitSideSecs();
     if (sum < 1e-4) return kitGlowCol(k.x, glow);
     return (w.x * kitGlowCol(k.x, glow) + w.y * kitGlowCol(k.y, glow) + w.z * kitGlowCol(k.z, glow) + w.w * kitGlowCol(k.w, glow)) / sum;
   }`;
@@ -901,13 +905,20 @@ const GLSL_PANELS = `
 /** A cell's sides N E S W (the variant's frame, as cellPanelTiles) in sectors:
  *  a wall the column beyond it (gangx one less or more across x, the same
  *  across y), an open side 4 + the cell's own (`own`). */
-function cellSectorSides(cell, r, own, fixed) {
+// (the floor's borders turned, SECTOR_TURN: a border through a column's middle splits the walls across it -- its
+// two halves, along the wall, each their own, 8 + 4 lo + hi, lo the half towards the frame's -x or -z)
+function cellSectorSides(cell, r, own, fixed, turn = 0) {
+  const gx = cell.x + 1;
   return ['N', 'E', 'S', 'W'].map((s) => {
     const d = D_OF_SIDE[turnSide(s, r)];
     if (cell.near[d]) return 4 + own;
     if (fixed !== undefined) return fixed;          // (one sector throughout: the scene's)
-    const col = (cell.x + (d === 2 ? -1 : d === 3 ? 1 : 0) + 80) % 80;
-    return sectorOf(col + 1);
+    if (d === 2) return sectorAt(gx - 0.501, turn);  // (across x: the column beyond)
+    if (d === 3) return sectorAt(gx + 0.501, turn);
+    const lo = sectorAt(gx - 0.25, turn), hi = sectorAt(gx + 0.25, turn);
+    if (lo === hi) return lo;
+    const forward = turnSide(s === 'N' || s === 'S' ? 'E' : 'S', r) === 'E';   // (the frame's +along the grid's +x)
+    return forward ? 8 + 4 * lo + hi : 8 + 4 * hi + lo;
   });
 }
 
@@ -1234,7 +1245,7 @@ export class BakedKit {
   /** `m` for a cell whose sides N E S W (its frame's) are in sectors `sides` (sectorOf), its own `k`. */
   sectorMaterial(m, sides, k) {
     this.sectorMats ||= new Map();
-    const key = `${m.uuid}|${sides.join('')}`;
+    const key = `${m.uuid}|${sides.join(',')}`;
     if (!this.sectorMats.has(key)) {
       const c = this.material(m.name, m.userData.side);
       if (m.userData.panelTiles) c.userData.panelTiles = m.userData.panelTiles;
@@ -1306,14 +1317,10 @@ export class BakedKit {
       : endOf ? (endOf[2] === 'end' || endOf[2] === 'joint' ? { ...block, slot: endSlot, bands: undefined }
         : block.bands ? { ...block, slot: endSlot, kind: 'bandmix' } : { ...block, mix: endSlot })
       : MATERIALS[name] || { rgb: [0.5, 0.5, 0.5], rough: 0.5 };
-    const m = new THREE.MeshPhysicalMaterial({
-      roughness: spec.floor ? BAKED.floorRough : spec.rough ?? 0.5, metalness: spec.metal ?? 0, emissiveIntensity: spec.glow ?? 0,
-      // (no lacquer, no specular -- three's physical material takes the Fresnel reflection's share out of the
-      // diffuse, more the more you look along a surface: the palette's colours darker at an angle, 28 to 22 on the
-      // top block's face, a gradient over it)
-      clearcoat: 0, specularIntensity: 0,
-      side: spec.both ? THREE.DoubleSide : THREE.FrontSide,
-    });
+    // (Lambert, not three's physical material -- the user's, 2027-01-01: the light is the palette's alone (KIT_LIGHT, an
+    // indirect diffuse), no lacquer, no specular, no reflections, so the physical one's BRDF drew the same picture the long
+    // way -- pixel for pixel the same, half the GPU's time, a shorter program to compile)
+    const m = new THREE.MeshLambertMaterial({ emissiveIntensity: spec.glow ?? 0, side: spec.both ? THREE.DoubleSide : THREE.FrontSide });
     m.userData.spec = spec;
     if (spec.slot2) m.userData.col2 = { value: new THREE.Color() };   // (a checkerboard's second entry)
     m.userData.side = side;
@@ -2868,8 +2875,10 @@ export function buildBaked(kit, graph, placed, floorMat, furnish, dims, bendAt =
       const tiles = cellPanelTiles(cell, v.r);
       piece.traverse((o) => {
         if (!o.isMesh) return;
-        const sector = dims.sectors ? dims.sector ?? sectorOf(cell.x + 1) : null;
-        const sides = sector === null ? null : cellSectorSides(cell, v.r, sector, dims.sector);
+        // (its own, for the strips off the walls: a split column's the original's half)
+        const turn = dims.turn ?? 0;
+        const sector = dims.sectors ? dims.sector ?? sectorAt(cell.x + 1 + 1e-3 * Math.sign(turn), turn) : null;
+        const sides = sector === null ? null : cellSectorSides(cell, v.r, sector, dims.sector, turn);
         const swap = (m0) => {
           const m = BAKED.panels && m0.userData.spec?.kind === 'panels' ? kit.panelMaterial(m0, tiles) : m0;
           return sector === null ? m : kit.sectorMaterial(m, sides, sector);

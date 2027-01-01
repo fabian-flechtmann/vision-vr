@@ -20,7 +20,7 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { corridorGraph, floorCells, liftCells, ringCounts, unfold, visibleCells, ringBend, CELL, outward as outwardOf, along as alongOf } from './corridor.js';
 import { CelTextures } from './objects.js';
-import { batchCells, cullCells, showCells, disposeCells } from './cellbatch.js';
+import { batchCells, cullCells, showCells, disposeCells, trackCells, unbatchedCopy } from './cellbatch.js';
 import { updateSludgeFields, makeFixture, warmFixtures, fixtureSets, fixtureTemplates, makeCardInsert, SNACK_CARD, makeOcean, makeOutlook, makeCalmWater, windowBearing, skyNow, makeLaserBeams, SUN, makeTerminalPlan, makeTerminalPanel, wantsNiche, SNACK_BAKE, loadSnackBake, statuesReady, shiftSea } from './fixtures.js';
 import { demoFloor, DEMO, DEMO_DOORS, sceneFloor, SCENE, SCENE_START, SCENE_BEND, SCENE_DOORS } from './demo.js';
 import { Walkers } from './walkers.js';
@@ -53,6 +53,7 @@ let metricsQuiet = false, liftWas = false, achKnown = { earned: new Set(), misse
 import { hourTint } from './hourtint.js';
 import { WOLK_SKY, wolkMask, wolkOffset, wolkFill } from '../shared/wolk.js';
 import { BakedKit, updateKitTable, buildBaked, insideSign, sectorOf, loadBakedInfo, setLiftScenes, BAKED, BELL, bellBlink, FOG_TIME, setFloorAxis, STAIR_FACE, TERMINAL_SCREEN, SECTION, moveLiftButton, resetLiftButtons, tickLiftButtons, paintLiftPanel, LIFT_BUTTONS, cabinDisplay, paintTracks } from './baked.js';
+import { SECTOR_TURN } from '../shared/levels.js';
 import { LiftScreen, liftCommand, holdsIn } from './liftscreen.js';
 import { dirEntries } from '../shared/liftlists.js';
 import { terminalMap, terminalPlanMap, terminalPlanOf, preloadImages } from './terminalmap.js';
@@ -95,7 +96,10 @@ const DEPTH = 60;                // how many steps round you are placed -- of th
 const hud = document.getElementById('hud');
 
 // The desktop view is drawn at the window's own resolution (`setLens`).
-const renderer = new THREE.WebGLRenderer({ antialias: false });
+// (multisampled, 4x -- the user's, 2027-01-01: rough edges; off horrible, 2x much better, 4x great, 8x no better. Off
+// while the desktop's post-processing smoothed them (SMAA); the page draws as the headset now, and three gives the
+// headset's frame 4 samples by this flag -- a phone's chip resolves them in its tiles, a standalone headset's usual)
+const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.localClippingEnabled = true;   // (the Erlebniswelt cut at its door's plane, seen from the corridor: clipAtria)
 renderer.setSize(innerWidth, innerHeight);
 renderer.xr.enabled = true;
@@ -150,6 +154,8 @@ function setLens() {
 // spot, its way), this group the headset's: set by alignHead so the head is on the rig's spot facing its way, else left
 // alone -- the controllers, the desk, the keyboard and the menu in it too, as the head is. Off a headset: nothing)
 const xrPad = new THREE.Group(); rig.add(xrPad);
+/** The eyes' height over the floor you stand on: in a headset the headset's, with xrPad's lift (alignHead); else EYE. */
+const headUp = () => (renderer.xr.isPresenting ? camera.position.y + xrPad.position.y : EYE);
 xrPad.add(camera);
 
 // -- the floor's data ---------------------------------------------------------
@@ -283,6 +289,12 @@ kitFogColour(); scene.fog = kitFog;   // (from the start: its shaders compiled w
 // The Blender look's post-processing (vr/baked.js).
 const kitPost = new PhotoPost(renderer, scene, camera, { bloom: 0, radius: BAKED.bloomRadius, threshold: BAKED.threshold, knee: true, marked: true });   // (EEVEE's glare)
 kitPost.bloom.materialHighPassFilter.uniforms.markedHalo.value = BAKED.halo;   // (the sector strips' own halo, vr/photo.js)
+// (drawn as a headset draws, everywhere -- the user's, 2027-01-01: made for VR, the desktop fast anyway; their friend
+// plays on the Steam Frame, its own browser on a phone's chip): straight onto the page, no post-processing. The two ways
+// of drawing need programs of their own each (three keys them by where they draw: the page or a headset, or a target
+// the post-processing reads); the warm-up builds the corridor's for this one only -- some 30 -- and the rest's, cheap,
+// for both (the desk's screen draws into a target). `?target=screen`: the desktop's post-processing again.)
+const XR_FIRST = q.get('target') !== 'screen';
 // The baked Blender look (vr/baked.js), if blender/bake.py has baked it: its
 // variants load as the cells round you need them, the cells built again
 // once they are there.
@@ -1936,7 +1948,7 @@ function rebuild(root, pose, all = false) {   // (all: every cell placed built, 
   placed = all ? new Map([...unfolded].filter(([k]) => graph.cells.has(k))) : visibleCells(graph, unfolded, root, size);
   // (the variants still to load: nearest you now first)
   const t2 = performance.now();
-  const built = buildBaked(baked, graph, placed, pickFloorMat, furnish, { ...KIT_WALL, sectors: BAKED.sectors > 0, sector: ETAGE === SCENE || ETAGE === DEMO ? 3 : undefined }, (y) => ringBend(counts, y, size, 0, turnAt).d)
+  const built = buildBaked(baked, graph, placed, pickFloorMat, furnish, { ...KIT_WALL, sectors: BAKED.sectors > 0, sector: ETAGE === SCENE || ETAGE === DEMO ? 3 : undefined, turn: SECTOR_TURN[ETAGE] ?? 0 }, (y) => ringBend(counts, y, size, 0, turnAt).d)
   for (const m of built.meshes) { world.add(m); singlePassFlat(m); }
   floors = built.floors;
   stairs = built.stairs || [];
@@ -1983,11 +1995,14 @@ let cellBatch = null;                    // (the world's cells batched and culle
 const DRAW_BEYOND = 5;
 function holdCells() {
   if (!cellBatch) return;
-  if (warming || DESK.was || !world?.visible || inRoom) { showCells(cellBatch); return; }
-  let cams;
-  if (renderer.xr.isPresenting) { renderer.xr.updateCamera(camera); cams = renderer.xr.getCamera().cameras; }
-  else { camera.updateWorldMatrix(true, false); cams = [camera]; }
-  cullCells(cellBatch, cams, kitFog.far + DRAW_BEYOND);
+  if (warming || DESK.was || !world?.visible || inRoom) showCells(cellBatch);
+  else {
+    let cams;
+    if (renderer.xr.isPresenting) { renderer.xr.updateCamera(camera); cams = renderer.xr.getCamera().cameras; }
+    else { camera.updateWorldMatrix(true, false); cams = [camera]; }
+    cullCells(cellBatch, cams, kitFog.far + DRAW_BEYOND);
+  }
+  trackCells(cellBatch);                 // (the doors' and stairs' copies where their parts are now, shown as they are)
 }
 
 const poseOf = (key) => placed.get(key);
@@ -2258,7 +2273,8 @@ function useTerminal(hit) {
   // (its plan: infoterm.par's `vwr 40 120 'Dies ist der Plan von Level ' etage '.#Hier befindest du dich gerade.'`;
   // the demo floor and the Blender scene, no floor of the tower: E7's, as their sun)
   // (another floor's -- VR's buttons: how far over or under you, the user's)
-  if (t.plan) { objectSay({ text: planText(termFloor.cell === t.cell ? termFloor.etage : ETAGE), object: hit.object }); return; }
+  if (t.plan) { objectSay({ text: planText(termFloor.cell === t.cell ? termFloor.etage : ETAGE), object: hit.object }); if (floatSay) floatSay.plan = true; return; }
+  if (floatSay?.plan) dropSay();   // (anything else on the panel clicked: the plan's line gone -- the user's, 2027-01-01)
   if (t.floorStep) { stepTermFloor(t, t.floorStep); return; }
   if (t.screen) floorList?.click(hit.uv);
   else floorList?.button(t.button);
@@ -2875,7 +2891,7 @@ const pillarShaft = (l) => PILLAR_SHAFTS[((Math.round((l.group.rotation.y - Math
 /** The Erlebniswelt's lift door on your landing nearest you, or null. */
 function nearestPillarDoor() {
   const A = inRoom?.view?.userData.atrium, L = A?.liftDoors; if (!L?.length) return null;
-  const feet = standPos().y - (renderer.xr.isPresenting ? camera.position.y : EYE), at = standPos();
+  const feet = standPos().y - headUp(), at = standPos();
   const mine = L.filter((l) => Math.abs(l.pick.getWorldPosition(new THREE.Vector3()).y - ATRIUM.liftDoor.h / 2 - feet) < 0.5);
   return mine.sort((a, b) => a.pick.getWorldPosition(new THREE.Vector3()).distanceTo(at) - b.pick.getWorldPosition(new THREE.Vector3()).distanceTo(at))[0] ?? null;
 }
@@ -2960,6 +2976,9 @@ function liftPress(z) {
     // (the question mark again, the list of places open (aufzug.par's `if tom=3` / `elo1=0`, which has no hot11): as the
     // house beside it, hot10 -- the list shut, back to the window: the house free for something else -- the user's)
     const st0 = liftRun.eng?.state;
+    // (a list's line -- the Telefonbuch, the tower, the floor's plan: aufzug.par's `if tom3=0` took the first click for
+    // turning the pointer back (DEF_FIXES) and did nothing else; its `else` at once, one click -- the user's, 2027-01-01)
+    if (z.zone === 12 && [2, 3, 4].includes(Number(st0?.get('tom'))) && Number(st0?.get('tom3')) === 0) st0.set('tom3', 1);
     if (z.zone === 11 && Number(st0?.get('tom')) === 3 && Number(st0?.get('elo1')) === 0) z = { ...z, zone: 10 };
     // (the house, on the tower (aufzug.par's hot10 -- its own the list's way back, now the question mark's): your flat
     // marked as your name picked in the list would -- its floor, its name, the dot (LiftScreen.mark) -- the user's)
@@ -3618,7 +3637,7 @@ function goToTarget(t) {
 function liftDoorAt(r) {
   const A = inRoom?.state === 'in' && inRoom.view?.userData.atrium, L = A?.liftDoors;
   if (!L?.length) return null;
-  const feet = standPos().y - (renderer.xr.isPresenting ? camera.position.y : EYE);
+  const feet = standPos().y - headUp();
   // (and only standing right before it -- on its place on the landing, `stand` out from its opening -- not from the ground
   // ring across a bridge nor a neighbouring place: the user's, as the corridor's lifts, only from their door's cell)
   const head = standPos(), near = (p) => Math.hypot(p.x - head.x, p.z - head.z) <= ATRIUM.stand + 0.7;
@@ -3652,12 +3671,12 @@ function liftKit() {
  *  the copy's nodes where it pointed into the part (clone copies it as JSON: the cabin's panel face, card slot, buttons
  *  left as plain data); not the corridor cabin's card. */
 function copyPart(m, ownGeometry = false) {
-  const c = m.clone(true);
+  const c = unbatchedCopy(m.clone(true));
   const a = [], b = []; m.traverse((o) => a.push(o)); c.traverse((o) => b.push(o));
   const map = new Map(a.map((o, i) => [o, b[i]]));
   a.forEach((o, i) => {
     const u = {};
-    for (const [key, v] of Object.entries(o.userData)) { if (key === 'card' || key === 'held') continue;
+    for (const [key, v] of Object.entries(o.userData)) { if (key === 'card' || key === 'held' || key === 'batched') continue;
       u[key] = v?.isObject3D ? map.get(v) ?? null : Array.isArray(v) && v.some((x) => x?.isObject3D) ? v.map((x) => map.get(x) ?? x) : v; }
     b[i].userData = u;
     if (ownGeometry && b[i].geometry) b[i].geometry = b[i].geometry.clone();
@@ -3798,7 +3817,7 @@ function peekTurn(placed, door) {
   const g = new THREE.Group(); g.matrixAutoUpdate = false; g.matrix.copy(R0.clone().invert().multiply(M));
   for (const part of door.parts) {
     part.updateMatrixWorld(true);
-    const t = part.clone(true); t.matrixAutoUpdate = false; t.matrix.copy(part.matrixWorld);
+    const t = unbatchedCopy(part.clone(true)); t.matrixAutoUpdate = false; t.matrix.copy(part.matrixWorld);
     t.traverse((o) => { if (o.userData.sign) o.visible = false; });
     signTwin(t, exitLabel(placed.script, door));
     g.add(t);
@@ -3896,7 +3915,7 @@ function doorMirror(door, plane, into) {
     .multiply(new THREE.Matrix4().makeTranslation(-plane.x, -plane.y, -plane.z));
   const mirror = new THREE.Group(); mirror.matrixAutoUpdate = false; mirror.matrix.copy(R);
   const twins = door.parts.map((part) => {
-    const t = part.clone(true); t.matrixAutoUpdate = false;
+    const t = unbatchedCopy(part.clone(true)); t.matrixAutoUpdate = false;
     t.traverse((o) => { if (o.userData.sign) o.visible = false; });
     // (its materials its own -- the room's side of the door tinted with the room by the hour (roomTint), the corridor's
     // doors, whose materials these were, not: the user's. One copy each, the rooms' mirrors sharing it)
@@ -5300,7 +5319,9 @@ const controllerStair = (ctl) => { aimController(ctl); return stairOnRay(); };  
 const LASER = { len: 8, size: 0.06 };   // (size: the picture's height a metre away, m)
 const laserRay = new THREE.Raycaster(); laserRay.params.Line.threshold = 0.001; laserRay.params.Points.threshold = 0.001;
 laserRay.far = LASER.len;   // (only as far as the laser: a mesh further off skipped on its bounding sphere -- every visible one tested to its triangles, the whole corridor down the ray, was the frame's biggest cost of ours)
-const laserMark = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, depthWrite: false, transparent: true, fog: false, toneMapped: false }));
+// (a picture from the start, a blank one: its program as it will be drawn, built in the warm-up -- given its first at the
+// first use in a headset, it was built then)
+const laserMark = new THREE.Sprite(new THREE.SpriteMaterial({ map: Object.assign(new THREE.DataTexture(new Uint8Array(4), 1, 1), { needsUpdate: true }), depthTest: false, depthWrite: false, transparent: true, fog: false, toneMapped: false }));
 laserMark.renderOrder = 1e9 + 4; laserMark.layers.set(HUD_LAYER); laserMark.visible = false; laserMark.frustumCulled = false; scene.add(laserMark);
 const laserTex = new Map();
 /** What a click with the controller would do now, as the desktop's cursor tells it: a pointer's name, or null (none:
@@ -5478,11 +5499,14 @@ function alignHead() {
   if (!A.want || !renderer.xr.isPresenting || ++A.frames < 3) return;
   const yaw = A.want.yaw ?? 0; A.want = null;
   // (the camera's pose in xrPad is the headset's in its floor space: turned so its way is `yaw` in the rig, moved so
-  // it stands over the rig's origin -- its height the headset's)
+  // it stands over the rig's origin -- and raised or lowered so the eyes are at the desktop's height, EYE, standing or
+  // sitting (the user's, 2027-01-01: the Steam Frame's floor is a standing one; seated the camera sank 50 cm). Measured
+  // here, at each alignment -- the reset button, a session's start, the headset's own recentring; crouching and leaning
+  // still move you. No height yet (no pose): left as it was)
   const phi = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ').y, turn = yaw - phi;
   xrPad.rotation.set(0, turn, 0);
   const c = new THREE.Vector3(camera.position.x, 0, camera.position.z).applyAxisAngle(new THREE.Vector3(0, 1, 0), turn);
-  xrPad.position.set(-c.x, 0, -c.z); xrPad.updateMatrixWorld(true);
+  xrPad.position.set(-c.x, camera.position.y > 0.2 ? EYE - camera.position.y : xrPad.position.y, -c.z); xrPad.updateMatrixWorld(true);
 }
 /** In a headset: you put back on your spot, facing `yaw` against the rig's way (0: its own) -- in a few frames. */
 const realign = (yaw = 0) => { if (renderer.xr.isPresenting) Object.assign(XR_ALIGN, { want: { yaw }, frames: 0 }); };
@@ -5949,10 +5973,17 @@ if (baked) {
     for (const e of ERLEBNIS_LIFT) { atriumView(e); loading.part(0.15 * ++i / ERLEBNIS_LIFT.length); await frame(); }
     loading.mark(`Erlebniswelt landings built (${atriumViews.size}, ${Math.round(performance.now() - t)} ms)`); }
   // (all of it shown and drawn whatever the camera sees: the hidden parts, those behind you)
-  const warmViews = [...roomViews.values(), ...panoViews.values(), ...atriumViews.values()].filter(Boolean);
+  const warmViews = [...roomViews.values(), ...panoViews.values(), ...atriumViews.values()].filter(Boolean), undo0 = [];
   for (const v of [...warmViews, pierView]) unfogView(v);   // (out of the corridor's fog before their shaders are built)
+  // (a door as seen from inside a room: its parts' copies (doorMirror) -- not batched, their materials their own -- and its
+  // sign from inside, one door's built and drawn too; it compiled at the first look back at a door, in a room)
+  { const dm = doors.find((d) => d.room && d.parts?.length);
+    if (dm) { const { mirror, twins } = doorMirror(dm, new THREE.Vector3(), new THREE.Vector3(0, 0, 1)); for (const { t } of twins) signTwin(t, 'Lager'); undo0.push(() => scene.remove(mirror)); } }
   const roomWarm = new THREE.Group(); for (const v of warmViews) roomWarm.add(v); world.add(roomWarm);   // (the rooms' layers, a panorama: drawn once too)
-  const undo = [() => { world.remove(roomWarm); for (const v of warmViews) roomWarm.remove(v); }]; world.traverse((o) => { if (!o.visible) { undo.push(() => { o.visible = false; }); o.visible = true; } if (o.frustumCulled) { undo.push(() => { o.frustumCulled = true; }); o.frustumCulled = false; } });
+  // (the batches' every copy shown -- the moving parts' too, a door's room behind it -- not the meshes they draw: those
+  // stay hidden, their programs never needed -- vr/cellbatch.js)
+  if (cellBatch) { cellBatch.force = true; trackCells(cellBatch); undo0.push(() => { cellBatch.force = false; }); }
+  const undo = [() => { world.remove(roomWarm); for (const v of warmViews) roomWarm.remove(v); }, ...undo0]; world.traverse((o) => { if (!o.visible && !o.userData.batched) { undo.push(() => { o.visible = false; }); o.visible = true; } if (o.frustumCulled) { undo.push(() => { o.frustumCulled = true; }); o.frustumCulled = false; } });
   renderer.domElement.style.visibility = 'hidden';   // (not seen: shown again with the first frame of the view)
   // (the bar's sheen on the compositor, moving while a step holds the page. The tone mapping as the frame sets it -- in
   // a shader's key. No reflections: removed, the user's)
@@ -5963,28 +5994,40 @@ if (baked) {
   // scene's lights and fog have it, drawn with the rest hidden -- a frame between lots, the bar a step each. Compiling holds
   // the page, the linking runs on in parallel, where the browser can, waited for before the drawing. Then the frame's
   // own passes, the frame drawn whole: nothing new left in it)
-  const all = [], things = []; scene.traverse((o) => { if (o.isMesh || o.isLine || o.isPoints || o.isSprite) { all.push(o); if (o.visible) things.push(o); } for (const w of o.userData.warm ?? []) all.push(w); });   // (warm: materials it swaps in, compiled too -- the sludge tanks')
+  const all = [], things = []; scene.traverse((o) => { if ((o.isMesh || o.isLine || o.isPoints || o.isSprite) && !o.userData.batched) { all.push(o); if (o.visible) things.push(o); } for (const w of o.userData.warm ?? []) all.push(w); });   // (warm: materials it swaps in, compiled too -- the sludge tanks')
   singlePassFlat(scene);   // (before their programs are built: the flag is in their key)   // (compiled all: the hidden ones too -- the veil, the panels; drawn the seen)
   const LOTS = 12, lot = (k) => { const a = Math.floor(things.length * k / LOTS), b = Math.floor(things.length * (k + 1) / LOTS); things.forEach((o, i) => { o.visible = i >= a && i < b; }); };
   // (three.js compiles every material of what it is given, seen or not: a lot given as an object of its own -- these
   // things its traverse -- the scene its target, for the lights; then one wait for them all, a thing a material)
   const asObject = (list) => ({ traverse: (f) => list.forEach(f), traverseVisible: () => {} });
+  // (where it draws, as the frame will (XR_FIRST): straight onto the page, as a headset's -- or into a target, as the
+  // post-processing's; the rest but the corridor's for the other too: the desk's screen in a headset draws into a
+  // target, the menu on the desktop onto the page)
+  const warmRT = XR_FIRST ? null : new THREE.WebGLRenderTarget(64, 64, { type: THREE.HalfFloatType }), otherRT = XR_FIRST ? new THREE.WebGLRenderTarget(64, 64, { type: THREE.HalfFloatType }) : null;
+  const kitOf = (o) => o.isBatchedMesh || [o.material].flat().some((m) => m?.name?.startsWith('Corridor_'));
+  const rest = all.filter((o) => !kitOf(o));
   for (let k = 0; k < LOTS; k++) {
+    renderer.setRenderTarget(warmRT);
     renderer.compile(asObject(all.slice(Math.floor(all.length * k / LOTS), Math.floor(all.length * (k + 1) / LOTS))), camera, scene);
+    renderer.setRenderTarget(otherRT);
+    renderer.compile(asObject(rest.slice(Math.floor(rest.length * k / LOTS), Math.floor(rest.length * (k + 1) / LOTS))), camera, scene);
+    renderer.setRenderTarget(null);
     loading.part(0.15 + 0.25 * (k + 1) / LOTS); await frame();
   }
   { const one = new Map(); for (const o of all) for (const m of [o.material].flat()) if (m && !one.has(m)) one.set(m, o);
-    await renderer.compileAsync?.(asObject([...one.values()]), camera, scene).catch(() => {}); }
-  loading.mark(`compiled (${renderer.info.programs?.length ?? '?'} programs)`);
+    renderer.setRenderTarget(warmRT); const p = renderer.compileAsync?.(asObject([...one.values()]), camera, scene).catch(() => {}); renderer.setRenderTarget(null); await p; }
+  loading.mark(`compiled (${renderer.info.programs?.length ?? '?'} programs, for ${XR_FIRST ? 'a headset' : 'the screen'})`);
   for (const o of things) o.visible = false;
-  kitPost.render(); loading.part(0.45); await frame();
+  if (!XR_FIRST) kitPost.render();
+  loading.part(0.45); await frame();
   for (let k = 0; k < LOTS; k++) {
-    lot(k); updateSludgeFields(renderer, camera); updateKitTable(); renderer.render(scene, camera);
+    lot(k); updateSludgeFields(renderer, camera); updateKitTable(); renderer.setRenderTarget(warmRT); renderer.render(scene, camera); renderer.setRenderTarget(null);
     loading.part(0.45 + 0.45 * (k + 1) / LOTS); await frame();
   }
   for (const o of things) o.visible = true;
   loading.part(0.9); await frame();
-  kitPost.render();
+  if (!XR_FIRST) kitPost.render();
+  warmRT?.dispose(); otherRT?.dispose();
   loading.mark(`drawn once (${things.length} things, ${renderer.info.memory.geometries} geometries)`);
   loading.part(1); loading.busy(false);
   for (const f of undo) f();
@@ -7563,7 +7606,7 @@ renderer.setAnimationLoop(() => {
   updateKitTable();                      // (the kit's tables, as they are now -- the tracks just painted -- into their texture: vr/baked.js)
   holdCells();
   veilSafe();
-  const mode = veil.visible ? veil.userData.mode : null, post = !renderer.xr.isPresenting && !DESK.was, scripted = mode === 'sub' || mode === 'min';
+  const mode = veil.visible ? veil.userData.mode : null, post = !renderer.xr.isPresenting && !DESK.was && !XR_FIRST, scripted = mode === 'sub' || mode === 'min';
   veil.material.visible = !(post && scripted);
   const k = scripted ? veil.userData.k ?? 0 : 0;
   kitPost.fade.uniforms.fadeSub.value = post && mode === 'sub' ? k / 63 : 0;

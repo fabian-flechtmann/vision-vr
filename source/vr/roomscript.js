@@ -41,7 +41,9 @@ function goOf(target) {
 // (zones' cursors the original's DEF leaves without one, given one -- a person you click to talk to: McClone in your
 // third flat, spiel31's hot34 (his name, then his `orgel`), N there, the question mark now (F, its objects') -- the user's;
 // README "Changed from the original")
-const DEF_FIXES = { spiel31: { 34: 'F' } };
+// (aufzug: its lists' zone 12 the plain pointer from the start -- its pages gave it the question mark till a first
+// click, which only turned it back (`def 12 n`, `po n`, tom3 1) and marked nothing: one click now -- the user's, 2027-01-01)
+const DEF_FIXES = { spiel31: { 34: 'F' }, aufzug: { 12: 'N' } };
 
 export class RoomScript {
   /** `data` { rooms, dialogues, saves } (the exported JSON), `game` vr/gamestate.js, `hots` scenes.json's. */

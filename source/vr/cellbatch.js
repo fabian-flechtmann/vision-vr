@@ -13,6 +13,12 @@ import * as THREE from 'three';
 import { KIT_INST_TEXELS } from './baked.js';
 
 const NOOP = THREE.Object3D.prototype.onBeforeRender;
+// (the parts that move or are shown and hidden as the game goes: a door's panel and sides and the room behind it, the
+// lift's leaves and cabin (vr/baked.js buildBaked: door_<side>_<part>), a stairwell and its side view (stair_<side>[_s]))
+const TRACK = /^(door|stair)_/;
+/** The outermost moving group `o` is in, below its cell's unit `top`; null if none. */
+const trackOf = (o, top) => { let t = null; for (let a = o.parent; a && a !== top; a = a.parent) if (TRACK.test(a.name)) t = a; return t; };
+const chainOn = (o, top) => { for (let a = o; a && a !== top; a = a.parent) if (!a.visible) return false; return true; };
 const tmpM = new THREE.Matrix4(), tmpV = new THREE.Vector3(), tmpPV = new THREE.Matrix4();
 
 /** The world's cells batched: { units, spheres, batches, vis } for cullCells (and disposeCells at the next build). */
@@ -25,13 +31,17 @@ export function batchCells(world) {
   const groups = new Map();
   const visibleTo = (o, top) => { for (let a = o; a && a !== top; a = a.parent) if (!a.visible) return false; return true; };
   units.forEach((u, ui) => u.traverse((o) => {
-    if (!o.isMesh || o.isInstancedMesh || o.parent?.name !== 'cell') return;
+    if (!o.isMesh || o.isInstancedMesh || o.isBatchedMesh) return;
     const m = o.material;
     if (Array.isArray(m) || !m?.userData.batchable || m.transparent || m.visible === false || o.onBeforeRender !== NOOP) return;
-    if (!visibleTo(o, world)) return;
-    const key = `${o.geometry.id}|${m.id}|${o.layers.mask}|${o.renderOrder}`;
+    // (a cell's static part, seen; or -- the batched draw only -- a part that moves or comes and goes, a door's, a
+    // stair's: followed each frame, trackCells)
+    let t = null;
+    if (o.parent?.name === 'cell') { if (!visibleTo(o, world)) return; }
+    else { if (!MULTI || !(t = trackOf(o, u)) || !visibleTo(o, t)) return; }
+    const key = `${o.geometry.id}|${m.id}|${o.layers.mask}|${o.renderOrder}|${t ? 'dyn' : ''}`;
     let g = groups.get(key); if (!g) groups.set(key, (g = []));
-    g.push([o, ui]);
+    g.push([o, ui, t]);
   }));
   if (MULTI) return batchMulti(world, units, spheres, inv, groups);
   const batches = [], twins = new Map();
@@ -102,8 +112,14 @@ function repack(state) {
 /** The batches' own buffers freed (the world rebuilt). */
 export function disposeCells(state) {
   for (const b of state?.batches ?? []) { b.im.dispose(); b.im.material.dispose(); }
-  for (const b of state?.multi ?? []) { b.bm.dispose(); b.bm.material.dispose(); b.tex.dispose(); }
+  for (const b of state?.multi ?? []) { b.bm.dispose(); b.tex.dispose(); }   // (not their materials: kept for the next build, CLASS_MATS)
 }
+// (a class's material kept from build to build, never disposed (the user's friend's stutter, 2027-01-01): three deletes a
+// program when its last material goes, and every step builds the world anew -- the old batches' materials were disposed
+// before the new ones drew, some 28 programs compiled again at each step. A phone's chip takes long over that; the
+// desktop's browser hid it, its own cache of them. Kept, a material keeps every program it was drawn with -- the page's,
+// a headset's)
+const CLASS_MATS = new Map(), classTex = new WeakMap();
 
 // ---- One draw a material (2026-12-31, the user's: the ring corridors' cells nearly all of their own shapes -- 444 of
 // a view's 581 draws a batch of one copy). A BatchedMesh a class of material -- its name, its door side, its program,
@@ -117,22 +133,36 @@ function classKey(o) {
   return [m.customProgramCacheKey?.() ?? '', m.name, m.userData.side ?? '', m.side, o.layers.mask, o.renderOrder,
     Object.keys(g.attributes).sort().join(','), g.index ? 'i' : 'n'].join('|');
 }
+const tmpG = new THREE.Matrix4();
 /** The class's material: the first one's twin, its own copies' data texture added to its uniforms. */
-function classMaterial(m, tex) {
+function classMaterial(m, tex, key) {
+  let t = CLASS_MATS.get(key);
+  if (t) {   // (the last build's: this one's first material's data and colours -- a palette changes those -- and copies)
+    t.userData = m.userData;
+    for (const k of ['color', 'emissive']) if (m[k]?.isColor) t[k] = m[k];
+    classTex.get(t).value = tex;
+    return t;
+  }
+  t = newClassMaterial(m, tex); CLASS_MATS.set(key, t);
+  return t;
+}
+function newClassMaterial(m, tex) {
   const ud = m.userData; m.userData = {};
   const t = m.clone(); m.userData = ud; t.userData = ud;
   for (const k of ['color', 'emissive']) if (m[k]?.isColor) t[k] = m[k];
   const U = { value: tex }, obc = m.onBeforeCompile;
   t.onBeforeCompile = (shader, r) => { obc(shader, r); shader.uniforms.kitInstTex = U; };
   t.customProgramCacheKey = m.customProgramCacheKey;
+  classTex.set(t, U);
   return t;
 }
 function batchMulti(world, units, spheres, inv, groups) {
   // (regrouped by class: the InstancedMeshes' groups were by shape and material)
   const classes = new Map();
-  for (const list of groups.values()) for (const it of list) { const k = classKey(it[0]); let c = classes.get(k); if (!c) classes.set(k, (c = [])); c.push(it); }
-  const multi = [], byUnit = units.map(() => []);
-  for (const list of classes.values()) {
+  // (the moving parts' batches their own: a door moving re-sends its batch's matrices, a few dozen, not a whole class's)
+  for (const list of groups.values()) for (const it of list) { const k = classKey(it[0]) + (it[2] ? '|dyn' : ''); let c = classes.get(k); if (!c) classes.set(k, (c = [])); c.push(it); }
+  const multi = [], byUnit = units.map(() => []), tracks = new Map();
+  for (const [key, list] of classes) {
     const geos = new Map(); let nv = 0, ni = 0;
     for (const [o] of list) if (!geos.has(o.geometry)) { geos.set(o.geometry, -1); nv += o.geometry.attributes.position.count; ni += o.geometry.index?.count ?? 0; }
     const n = list.length, w = 1024, h = Math.ceil((n * KIT_INST_TEXELS) / w);
@@ -140,14 +170,21 @@ function batchMulti(world, units, spheres, inv, groups) {
     const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.FloatType);
     tex.minFilter = tex.magFilter = THREE.NearestFilter; tex.generateMipmaps = false;
     const m0 = list[0][0].material;
-    const bm = new THREE.BatchedMesh(n, nv, Math.max(ni, 1), classMaterial(m0, tex));
+    const bm = new THREE.BatchedMesh(n, nv, Math.max(ni, 1), classMaterial(m0, tex, key));
     bm.name = `batch ${m0.name}`; bm.layers.mask = list[0][0].layers.mask; bm.renderOrder = list[0][0].renderOrder;
     bm.frustumCulled = false; bm.perObjectFrustumCulled = false; bm.sortObjects = false;   // (culled by cells here)
     for (const g of geos.keys()) geos.set(g, bm.addGeometry(g));
-    const b = { bm, tex, ids: new Int32Array(n), unit: new Int32Array(n), shown: n, src: list.map((x) => x[0]) };   // (src: each copy's mesh, for a check)
-    list.forEach(([o, ui], i) => {
+    const b = { bm, tex, ids: new Int32Array(n), unit: new Int32Array(n), on: new Uint8Array(n).fill(1), shown: n, src: list.map((x) => x[0]) };   // (src: each copy's mesh, for a check; on: its moving group shown)
+    list.forEach(([o, ui, t], i) => {
       const id = bm.addInstance(geos.get(o.geometry));
       bm.setMatrixAt(id, tmpM.multiplyMatrices(inv, o.matrixWorld));
+      if (t) {   // (its group's place kept: the copy's matrix its group's now times its own in the group)
+        let T = tracks.get(t);
+        if (!T) tracks.set(t, (T = { g: t, unit: ui, P: new THREE.Matrix4().multiplyMatrices(inv, t.parent.matrixWorld), pos: t.position.clone(), q: t.quaternion.clone(), s: t.scale.clone(), on: chainOn(t, units[ui]), items: [] }));
+        T.items.push(b, i, new THREE.Matrix4().copy(t.matrixWorld).invert().multiply(o.matrixWorld));
+        if (!T.on) { b.on[i] = 0; bm.setVisibleAt(id, false); b.shown--; }
+      }
+      o.userData.batched = true;   // (drawn by a batch: a copy of it -- a room's mirrored door -- shown again, unbatchedCopy)
       const ud = o.material.userData, at = id * KIT_INST_TEXELS * 4;
       (ud.walls?.value ?? NO4).toArray(data, at);
       (ud.sides?.value ?? NO4).toArray(data, at + 4);
@@ -157,19 +194,53 @@ function batchMulti(world, units, spheres, inv, groups) {
       o.visible = false;
     });
     tex.needsUpdate = true;
+    bm.visible = b.shown > 0;
     world.add(bm);
     multi.push(b);
   }
-  return { units, spheres, batches: [], multi, byUnit, vis: new Uint8Array(units.length).fill(1), meshes: [...groups.values()].reduce((s, l) => s + l.length, 0), multiDirty: [] };
+  return { units, spheres, batches: [], multi, byUnit, tracks: [...tracks.values()], vis: new Uint8Array(units.length).fill(1), meshes: [...groups.values()].reduce((s, l) => s + l.length, 0), multiDirty: [], force: false };
 }
 function repackMulti(state) {
   // (each copy shown as its cell is -- the cells changed only, cullCells' list; an empty batch hidden)
   const { multi, byUnit, vis } = state;
   for (const u of state.multiDirty) {
     const v = vis[u] === 1, l = byUnit[u];
-    for (let j = 0; j < l.length; j += 2) { const b = multi[l[j]], i = l[j + 1];
-      if (b.bm.getVisibleAt(b.ids[i]) !== v) { b.bm.setVisibleAt(b.ids[i], v); b.shown += v ? 1 : -1; } }
+    for (let j = 0; j < l.length; j += 2) showCopy(multi[l[j]], l[j + 1], v);
   }
   state.multiDirty.length = 0;
   for (const b of multi) b.bm.visible = b.shown > 0;
+}
+/** A copy shown as its cell is (`cell`) and its moving group, if any. */
+function showCopy(b, i, cell) {
+  const v = cell && b.on[i] === 1;
+  if (b.bm.getVisibleAt(b.ids[i]) !== v) { b.bm.setVisibleAt(b.ids[i], v); b.shown += v ? 1 : -1; }
+}
+
+/** Each frame, after the cells: the moving parts' copies where their groups are now, shown as they are (a door opening,
+ *  the room behind it shown, a stairwell's side view for the real one). `state.force`: all shown -- the warm-up's, every
+ *  batch drawn once. */
+export function trackCells(state) {
+  if (!state?.tracks) return;
+  let changed = false;
+  for (const T of state.tracks) {
+    const g = T.g, it = T.items;
+    if (!g.position.equals(T.pos) || !g.quaternion.equals(T.q) || !g.scale.equals(T.s)) {
+      T.pos.copy(g.position); T.q.copy(g.quaternion); T.s.copy(g.scale);
+      g.updateMatrix(); tmpG.multiplyMatrices(T.P, g.matrix);
+      for (let j = 0; j < it.length; j += 3) { const bm = it[j].bm; bm.setMatrixAt(it[j].ids[it[j + 1]], tmpM.multiplyMatrices(tmpG, it[j + 2])); bm.boundingSphere = bm.boundingBox = null; }   // (its bounds anew: the laser's -- vr/main.js laserHit)
+    }
+    const on = state.force || chainOn(g, state.units[T.unit]);
+    if (on !== T.on) {
+      T.on = on; changed = true;
+      const cell = state.vis[T.unit] === 1;
+      for (let j = 0; j < it.length; j += 3) { it[j].on[it[j + 1]] = on ? 1 : 0; showCopy(it[j], it[j + 1], cell); }
+    }
+  }
+  if (changed) for (const b of state.multi) b.bm.visible = b.shown > 0;
+}
+
+/** A copy of a part some batch draws (clone copies its hidden mesh): its meshes shown, its own -- not the batch's. */
+export function unbatchedCopy(root) {
+  root.traverse((o) => { if (o.userData.batched) { o.visible = true; delete o.userData.batched; } });
+  return root;
 }

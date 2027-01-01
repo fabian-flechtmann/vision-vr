@@ -186,7 +186,7 @@ export class LiftScreen {
   /** The panel as it stands when you come in, its INIT played: the panel, the menu's and the hand's animations on their
    *  first frames (the six buttons, the card in its reader) -- and as it is left when you go. */
   rest() {
-    this.run += 1; this.busy = false; this.stopBlink(); this.marked = false; this.spill = null; this.plan = null; this.lastBadge = null; this.lastFloors = null; this.text = null; this.win = null;
+    this.run += 1; this.busy = false; this.stopBlink(); this.marked = false; this.spill = null; this.dropHints(); this.plan = null; this.lastBadge = null; this.lastFloors = null; this.text = null; this.win = null;
     this.picture();
     for (const n of ['i_hand', 'i_menu', 'i_menu1']) this.frame(n, 0);
     this.draw();
@@ -217,7 +217,7 @@ export class LiftScreen {
     for (let i = 0; i < (steps ?? []).length; i++) {
       const st = steps[i];
       if (run !== this.run) return false;   // (cut: false, as at the end -- undefined read as played to its end, `done !== false`)
-      if (st.big) queue.push(st.big);
+      if (st.big) { this.dropHints(); queue.push(st.big); }   // (a picture over the panel: the hints under it gone with it)
       else if ('fx' in st && !this.instant) {
         // (`fx n ch` as the game plays it: the page's FXDRIVER, the effect on its voice over `rfjobmus` -- the ride's
         // `fx 31` after the click on 5 going up, on 10 going down (the hi-hat, in rhythm mode); `fx 99` its voice off.
@@ -234,8 +234,8 @@ export class LiftScreen {
       else if (st.mega) { await drain(); if (!this.instant) await this.mega?.(st.mega, () => run === this.run); }
       else if ('wait' in st) { await drain(); if (st.wait && !this.instant) await this.wait(st.wait * TICK); }
       else if (st.write) { await drain(); this.write(st.write); this.draw(); }
-      else if ('backdrop' in st && st.backdrop === 'infolift.pi') { this.picture(); this.draw(); }
-      else if (st.plan) { await drain(); this.drawPlan(st.plan); this.draw(); }
+      else if ('backdrop' in st && st.backdrop === 'infolift.pi') { this.dropHints(); this.picture(); this.draw(); }
+      else if (st.plan) { await drain(); this.dropHints(); this.drawPlan(st.plan); this.draw(); }
     }
     await drain();
     if (run === this.run) this.busy = false;
@@ -437,7 +437,7 @@ export class LiftScreen {
    *  font 0's over font 2's and back every 20 retraces till the next input (2055, 2013). The plan drawn again first:
    *  the last mark gone. */
   mark({ entry: e, mode }, etage) {
-    this.unspill();
+    this.clearHints();
     const F = this.scenes?.font, lcd = this.sheets.get('2:infolift'), zero = this.sheets.get('0:infolift'); if (!F || !lcd || !zero) return;
     const w1 = F.widths1, width = (l) => widthOf(F, l, w1);
     const sector = (p) => { const dx = p.x - 76, dy = p.y - 87; return Math.abs(dx) < Math.abs(dy) ? (dy < 0 ? ' grün' : ' gelb') : (dx > 0 ? ' rot' : ' blau'); };
@@ -447,6 +447,7 @@ export class LiftScreen {
       x = e.plan.x - 1; y = e.plan.y - 6; lines = [readable(e.name), readable(`Level ${e.etage ?? etage}${sector(e.plan)}`)];
       this.keepUnder(x, y, lines.map((l) => [x < 90 ? x : x - width(l), width(l)]), 'i_ebnpln');
       lines.forEach((l, k) => drawText(this.g, F, lcd, l, x < 90 ? x : x - width(l), y + 9 * (k + 1) - ROW0, w1));
+      this.planMark = true;
     } else if (mode === 1) {
       // (the tower drawn again first -- its picture, the indicator as it stands: the last mark gone)
       this.frame('i_aufpln', 0); if (this.lastBadge) this.g.drawImage(...this.lastBadge); if (this.lastFloors) this.floors(...this.lastFloors);
@@ -478,6 +479,19 @@ export class LiftScreen {
     const a = this.scenes?.anims?.[stem], im = this.frames.get(stem)?.[0];
     this.spill = { x: x0, y: y0, img: this.g.getImageData(x0, y0, x1 - x0, y1 - y0), area: a && im ? [a.x, a.y, im.width, im.height] : null };
   }
+  /** The hints on the panel -- an entry marked (mark), a line at its foot (write: the plan's "Dies ist der Plan von
+   *  Level N. Hier befindest du dich gerade.", "ETAGE GESPERRT") -- each new one taking the last away: the plan or the
+   *  tower drawn again without the mark, what the line covered put back. The original's stayed, the next drawn over
+   *  them, a name over half the plan's line -- the user's, 2027-01-01. */
+  clearHints() {
+    this.stopBlink(); this.unspill();
+    if (this.planMark && this.plan) { this.frame('i_ebnpln', 0); this.drawPlan(this.plan); }
+    this.planMark = false;
+    if (this.marked) { this.frame('i_aufpln', 0); if (this.lastBadge) this.g.drawImage(...this.lastBadge); if (this.lastFloors) this.floors(...this.lastFloors); this.marked = false; }
+    if (this.hintUnder) { this.g.putImageData(this.hintUnder.img, this.hintUnder.x, this.hintUnder.y); this.hintUnder = null; }
+  }
+  /** The hints forgotten, not taken away: the panel drawn over where they were (another page). */
+  dropHints() { this.planMark = false; this.hintUnder = null; }
   /** What a mark covered put back (keepUnder). */
   unspill() { if (this.spill) { this.g.putImageData(this.spill.img, this.spill.x, this.spill.y); this.spill = null; } }
 
@@ -547,6 +561,15 @@ export class LiftScreen {
     const F = this.scenes?.font, im = this.sheets.get(sheet);
     if (!F || !im) return;
     const widths = /^[123]/.test(sheet) ? F.widths1 : null;   // (fonts 1..3 font 1's table: web/app.js drawLayers' floors)
+    // (a line at the panel's foot -- y 118 on: the plan's, "ETAGE GESPERRT"; the Daten's values above it -- a hint: the
+    // last one taken away first, what this one covers kept -- clearHints)
+    if (Number(y) >= 118) {
+      this.clearHints();
+      const ls = String(text).split('#'), w = Math.max(...ls.map((l) => widthOf(F, l, widths)));
+      const x0 = Math.max(0, (x === 'c' ? Math.round(160 - w / 2) : Number(x)) - 2), y0 = Math.max(0, Number(y) - ROW0 - 2);
+      const x1 = Math.min(320, x0 + w + 6), y1 = Math.min(this.g.canvas.height, Number(y) - ROW0 + 10 * ls.length + 8);
+      if (x1 > x0 && y1 > y0) this.hintUnder = { x: x0, y: y0, img: this.g.getImageData(x0, y0, x1 - x0, y1 - y0) };
+    }
     String(text).split('#').forEach((line, k) => {
       const w = widthOf(F, line, widths);
       drawText(this.g, F, im, line, x === 'c' ? Math.round(160 - w / 2) : x, y - ROW0 + 10 * k, widths);

@@ -13,6 +13,22 @@ export const RING_MIN = 1, RING_MAX = 22, HUB = 0.28;
 
 /** The lift's own colour for a sector, sampled from its plans: by `gangx`, the bands `infoterm.par` picks its four
  *  `LEV_*.GRA` banks by -- ten columns off the 20-wide sector blocks, the game's choice. */
+/** The colours' borders turned per floor, in columns (half ones through a column's middle; + counter-clockwise on the
+ *  plans, towards higher gangx), to sit on the floor's corridors -- the user's, 2027-01-01: E1 and E2 through their
+ *  spokes at 29/69 and 9, E3 through its jog at 10 (seen from the underworld), E15 and E16 through their
+ *  north-west spoke at 31 (its T and corner two colours in the middle), E17 through its spokes at 11 and 51. Only the colours: the game's own
+ *  sectors (the corridor's name, "Ebene 11 Gelb") stay the original's columns. */
+export const SECTOR_TURN = { 1: -1.5, 2: -1.5, 3: -0.5, 15: 0.5, 16: 0.5, 17: 0.5 };
+
+/** The colour's sector (0 red, 1 green, 2 purple, 3 yellow) at `u` round the ring, in columns -- column g's middle
+ *  at g, its edges at g +- 0.5 -- the borders (10|11, 30|31, 50|51, 70|71 unturned) turned `turn` columns. */
+export function sectorAt(u, turn = 0) {
+  return Math.floor(((((u - 70.5 - turn) % 80) + 160) % 80) / 20);
+}
+
+/** A sector's colour on the plans (sectorColour's). */
+export const SECTOR_PLAN_RGB = [80, 20, 40, 60].map((g) => sectorColour(g));
+
 export function sectorColour(gangx) {
   if (gangx < 11 || gangx > 70) return [226, 52, 52];
   if (gangx <= 30) return [52, 200, 60];
